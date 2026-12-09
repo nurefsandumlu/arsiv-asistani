@@ -15,7 +15,7 @@ const OUT = process.argv[2] || D('kilavuz.pdf');
   // Excel
   await page.click('nav button[data-p="settings"]'); await page.setInputFiles('#xf', D('liste.xlsx')); await page.waitForSelector('#xgo');
   S.excel = await shot('excel');
-  await page.click('#xgo'); await page.waitForSelector('text=Yüklü:', { timeout: 120000 });
+  await page.click('#xgo'); await page.waitForSelector('.xlitem', { timeout: 120000 });
   await page.click('nav button[data-p="home"]'); await page.fill('#unm', 'Nezihe'); await page.click('#unmok'); await page.waitForTimeout(500);
   // PDF işle
   await page.click('nav button[data-p="process"]'); S.process = await shot('process');
@@ -52,8 +52,8 @@ const OUT = process.argv[2] || D('kilavuz.pdf');
   ${sec(4, 'Hasta aramak', S.search, ['Soldan <b>🔎 Ara</b>\'ya tıklayın.', 'İsmin bir kısmını, protokolü ya da tarihi yazın. Türkçe harf gerekmez: "ayse cakirtas".', '<b>Aç</b> ile evrakı görün. Birkaç evrakı işaretleyip <b>Tek PDF yap</b> derseniz hepsi tek dosya olur.'])}
   ${sec(5, 'Enjeksiyon onamı', S.inj, ['Soldan <b>💉 Enjeksiyon</b>\'a tıklayın.', 'Hasta adını, doktorun yazdığı tarihi ve gün sayısını yazıp <b>Günleri oluştur</b>\'a basın.', 'Hasta geldikçe o günün <b>yapıldı</b> kutusunu işaretleyin, <b>Kaydet</b>\'e basın.'], 'Hasta "4. gün şişti" derse, hangi tarihten ararsanız arayın bütün günler birlikte çıkar.')}
   ${sec(6, 'Evrak talepleri', S.reqs, ['Soldan <b>📨 Talepler</b> → <b>Yeni talep</b>.', 'Kim istedi, hangi hasta, son tarih yazın, <b>Kaydet</b>.', '<b>Evrak ara ve ekle</b> ile evrakları seçip <b>Talebe ekle</b>. Sonra <b>Tek PDF yap</b> ile gönderin.', 'Gönderince durumu <b>Gönderildi</b> yapın.'])}
-  ${sec(7, 'Akşam eve götürmek, sabah geri getirmek', S.transfer, ['Hastanede: <b>⚙️ Ayarlar ve Yedek</b> sayfasının en altında şifreyi iki kez yazın, <b>Dışarı ver</b>\'e basın.', 'İnen dosyayı USB belleğe kopyalayın.', 'Evde: aynı adresi açın, aynı yerde şifreyi yazın, <b>İçeri al</b> ile USB\'deki dosyayı seçin.', 'Ertesi sabah evde yaptıklarınızı aynı yolla hastaneye geri getirin.'], 'Şifreyi unutmayın: şifre olmadan dosya açılamaz. Evdeki bilgisayarda Excel listesini bir kez yüklemeniz gerekir.')}
-  ${sec(8, 'İlk kurulum (bir kez)', S.excel, ['<b>⚙️ Ayarlar ve Yedek</b> → Excel listenizi seçin. Program sütunları tahmin eder, yanlış olanı düzeltip <b>Listeyi yükle</b>\'ye basın. Excel dosyanız değişmez.', 'Drive klasörünüzü seçin (sadece okunur).', 'Ana sayfada adınızı yazın.'])}
+  ${sec(7, 'Evde kaldığınız yerden devam etmek', S.transfer, ['Bir kez kurulur: Google Drive\'da <b>yeni, boş</b> bir klasör açın, adı "Arşiv Asistanı Eşitleme" olsun.', 'Hastanede: <b>⚙️ Ayarlar ve Yedek</b> sayfasının en altında "Hastane"yi seçin, şifreyi iki kez yazın, <b>Klasörü seç ve başlat</b> ile o klasörü seçin.', 'Evde: programı açın, aynı yerde "Ev"i seçin, <b>aynı şifreyi</b> yazıp aynı klasörü seçin.', 'Bundan sonra bir şey yapmanız gerekmez, kayıtlar kendiliğinden eşitlenir. Tarayıcı izin isterse sol menünün altındaki <b>İzin ver</b>\'e basın.'], 'Program sadece bu yeni klasöre şifreli dosya yazar, öbür Drive klasörlerinize dokunmaz. Şifreyi unutmayın. Evdeki bilgisayarda Excel dosyalarını bir kez eklemeniz gerekir.')}
+  ${sec(8, 'İlk kurulum (bir kez)', S.excel, ['<b>⚙️ Ayarlar ve Yedek</b> → <b>Excel dosyası ekle</b>. Program sütunları tahmin eder, yanlış olanı düzeltip <b>Listeyi yükle</b>\'ye basın. Birden fazla Excel varsa her birini ekleyin. Excel\'de yaptığınız değişiklikler kendiliğinden gelir, dosyalarınız değişmez.', 'Drive klasörünüzü seçin (sadece okunur).', 'Ana sayfada adınızı yazın.'])}
   <section><h2><span class="n">!</span>Önemli</h2><ul>
   <li>Haftada bir <b>Ayarlar ve Yedek → Yedek al</b>'a basın, dosyayı USB'ye koyun.</li>
   <li>Tarayıcı geçmişini temizlerken <b>"çerezler ve site verileri"</b>ni işaretlemeyin, yoksa kayıtlar silinir.</li>
