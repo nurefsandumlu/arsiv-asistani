@@ -2,7 +2,7 @@
    Kural: Kullanıcının kendi Excel dosyasına ve Drive klasörüne ASLA yazılmaz.
    Excel sadece okunur (yüklenen kopyası tarayıcıda tutulur), Drive klasörü sadece "okuma" izniyle açılır. */
 'use strict';
-const VERSION = '1.2';
+const VERSION = '1.3';
 const VERSION_DATE = '09.12.2026';
 
 /* ---------------- yardımcılar ---------------- */
@@ -364,7 +364,7 @@ async function nav(p, arg) {
   current = p;
   $$('nav button[data-p]').forEach(b => b.classList.toggle('on', b.dataset.p === p));
   const m = $('main'); m.innerHTML = '<p class="muted">Yükleniyor…</p>'; m.scrollTop = 0;
-  try { await VIEWS[p](m, arg); addMics(m); } catch (e) { console.error(e); m.innerHTML = `<div class="badbox">Bir hata oluştu: ${esc(e.message)}</div>`; }
+  try { await VIEWS[p](m, arg); addMics(m); pageHelpButton(p); } catch (e) { console.error(e); m.innerHTML = `<div class="badbox">Bir hata oluştu: ${esc(e.message)}</div>`; }
   refreshBadges();
 }
 async function refreshBadges() {
@@ -1035,6 +1035,7 @@ async function restore(file) {
 /* ---------- Yardım ---------- */
 VIEWS.help = async (m) => {
   m.innerHTML = `<h2>Nasıl kullanılır?</h2><p class="sub">Kısa ve adım adım.</p>
+  <div class="row noprint" style="margin-bottom:14px"><button class="btn p" id="tourgo">▶ Tanıtım turunu başlat</button><button class="btn" id="hprint">🖨️ Bu kılavuzu yazdır</button></div>
   <div class="card"><h3>İlk kurulum (bir kez)</h3><ol>
     <li><b>Ayarlar ve Yedek</b> sayfasında Excel listenizi seçin. Program sütunları tahmin eder, yanlış olan varsa düzeltip <b>Listeyi yükle</b>'ye basın. Excel dosyanız değişmez.</li>
     <li>Bilgisayarda Google Drive klasörü varsa onu da seçin. Program bu klasörü sadece okur.</li>
@@ -1058,6 +1059,7 @@ VIEWS.help = async (m) => {
     <li>Haftada bir <b>Ayarlar ve Yedek</b> sayfasından yedek alın.</li>
     <li>Hep aynı bilgisayarda ve aynı tarayıcıda (Chrome ya da Edge) kullanın.</li>
     <li>Hasta bilgileri internete gönderilmez.</li></ul></div>`;
+  $('#tourgo').onclick = () => startTour(); $('#hprint').onclick = () => window.print();
 };
 
 /* ---------------- başlat ---------------- */
@@ -1069,7 +1071,8 @@ async function start() {
   try { await DB.open(); } catch (e) { $('main').innerHTML = `<div class="badbox">Program verisi açılamadı: ${esc(e.message)}. Lütfen Google Chrome ya da Microsoft Edge ile açın.</div>`; return; }
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => { });
   applyFontScale();
-  nav('home');
+  await nav('home');
+  if (!(await DB.kget('tourDone'))) setTimeout(() => startTour(), 600);
   autoBackup();
   /* yazı okuma motorunu arka planda hazırla */
   setTimeout(() => getOcr().catch(e => console.warn('OCR hazırlanamadı', e)), 1500);

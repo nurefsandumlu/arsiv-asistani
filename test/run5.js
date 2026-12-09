@@ -5,7 +5,7 @@ const path = require('path'); const D = p => path.join(__dirname, 'data', p);
   const page = await (await browser.newContext({ viewport: { width: 1400, height: 950 } })).newPage();
   const errs = []; page.on('pageerror', e => errs.push(e.message)); page.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
   await page.goto('file://' + path.join(__dirname, '..', 'dist', 'ArsivAsistani.html'));
-  await page.waitForSelector('text=Hoş geldiniz');
+  await page.waitForSelector('text=Hoş geldiniz'); await page.waitForTimeout(1000); await page.screenshot({ path: D('g_tour.png') }); await page.click('#tx').catch(()=>{});
   const r = await page.evaluate(() => {
     const A = window.__arsiv;
     return ['Ayşe Gül Çakırtaş, 1 Aralık 2026, protokol 4100231, kutu 3',

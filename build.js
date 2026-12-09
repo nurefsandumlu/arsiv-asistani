@@ -20,7 +20,7 @@ ${lib('lib-pdfworker', nm('pdfjs-dist/build/pdf.worker.min.js'), 'text/plain')}
 ${lib('lib-tessworker', nm('tesseract.js/dist/worker.min.js'), 'text/plain')}
 ${lib('lib-tesscore', nm('tesseract.js-core/tesseract-core-simd-lstm.wasm.js'), 'text/plain')}
 <script id="lib-tur" type="text/plain">${tur}</script>
-${lib('', fs.readFileSync(__dirname + '/src/app.js', 'utf8') + '\n' + fs.readFileSync(__dirname + '/src/voice.js', 'utf8') + '\n' + fs.readFileSync(__dirname + '/src/transfer.js', 'utf8'))}
+${lib('', fs.readFileSync(__dirname + '/src/app.js', 'utf8') + '\n' + fs.readFileSync(__dirname + '/src/voice.js', 'utf8') + '\n' + fs.readFileSync(__dirname + '/src/transfer.js', 'utf8') + '\n' + fs.readFileSync(__dirname + '/src/guide.js', 'utf8'))}
 </body></html>`;
 fs.mkdirSync(__dirname + '/dist', { recursive: true });
 fs.writeFileSync(__dirname + '/dist/ArsivAsistani.html', html);
