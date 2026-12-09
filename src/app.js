@@ -2,7 +2,7 @@
    Kural: Kullanıcının kendi Excel dosyasına ve Drive klasörüne ASLA yazılmaz.
    Excel sadece okunur (yüklenen kopyası tarayıcıda tutulur), Drive klasörü sadece "okuma" izniyle açılır. */
 'use strict';
-const VERSION = '1.3';
+const VERSION = '1.4';
 const VERSION_DATE = '09.12.2026';
 
 /* ---------------- yardımcılar ---------------- */
@@ -28,8 +28,8 @@ function validISO(y, m, d) { y = +y; m = +m; d = +d; if (y < 100) y += 2000; if 
 /* Metindeki tarihleri bulur: 01.12.2026, 1/12/26, 2026-12-01, 2026.12.01 */
 function findDates(text) {
   const out = []; const t = String(text || '');
-  for (const m of t.matchAll(/(\d{1,2})\s?[.\/\-]\s?(\d{1,2})\s?[.\/\-]\s?(\d{4}|\d{2})(?!\d)/g)) { const v = validISO(m[3], m[2], m[1]); if (v) out.push(v); }
-  for (const m of t.matchAll(/(\d{4})\s?[.\/\-]\s?(\d{1,2})\s?[.\/\-]\s?(\d{1,2})(?!\d)/g)) { const v = validISO(m[1], m[2], m[3]); if (v) out.push(v); }
+  for (const m of t.matchAll(/(?<!\d)(\d{1,2})\s?[.\/\-]\s?(\d{1,2})\s?[.\/\-]\s?(\d{4}|\d{2})(?!\d)/g)) { const v = validISO(m[3], m[2], m[1]); if (v) out.push(v); }
+  for (const m of t.matchAll(/(?<!\d)(\d{4})\s?[.\/\-]\s?(\d{1,2})\s?[.\/\-]\s?(\d{1,2})(?!\d)/g)) { const v = validISO(m[1], m[2], m[3]); if (v) out.push(v); }
   return out;
 }
 /* Dosya adından tarih: 2026.12.01.pdf, 2026.1201.pdf, 20261201, 01.12.2026 */
@@ -75,8 +75,12 @@ const DB = {
   p(req) { return new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); }); },
   get(s, k) { return this.p(this.tx(s).get(k)); },
   all(s) { return this.p(this.tx(s).getAll()); },
-  put(s, v) { if (s === 'docs' || s === 'inj' || s === 'reqs') v.updatedAt = new Date().toISOString(); return this.p(this.tx(s, 'readwrite').put(v)); },
-  del(s, k) { return this.p(this.tx(s, 'readwrite').delete(k)); },
+  put(s, v) { if (s === 'docs' || s === 'inj' || s === 'reqs') { v.updatedAt = new Date().toISOString(); delete v.syncFrom; } return this.p(this.tx(s, 'readwrite').put(v)); },
+  /* silinen kayıt öbür bilgisayarda da silinsin diye iz bırakılır */
+  async del(s, k, noTomb = false) {
+    if (!noTomb && (s === 'docs' || s === 'inj' || s === 'reqs')) { const t = (await this.kget('tombs')) || []; t.push({ s, id: k, at: new Date().toISOString() }); await this.kset('tombs', t.slice(-5000)); }
+    return this.p(this.tx(s, 'readwrite').delete(k));
+  },
   clear(s) { return this.p(this.tx(s, 'readwrite').clear()); },
   count(s) { return this.p(this.tx(s).count()); },
   byIndex(s, idx, v) { return this.p(this.tx(s).index(idx).getAll(v)); },
@@ -133,21 +137,39 @@ function readBarcode(canvas) {
 
 /* ---------------- Excel listesi (salt okunur kopya) ---------------- */
 const ROLES = { '': '— kullanma —', ad: 'Ad', soyad: 'Soyad', adsoyad: 'Ad Soyad (birlikte)', protokol: 'Protokol no', no: 'TC / Dosya no', tarih: 'Tarih', bolum: 'Bölüm', tip: 'Hasta tipi', klasor: 'Klasör / Ay', kutu: 'Kutu / Sayı', not: 'Not' };
-const XL = { rows: null, meta: null, loading: null, byProt: null };
+const XL = { rows: null, files: null, byId: null, loading: null, byProt: null };
+/* Birden fazla Excel dosyası. Her dosyanın kendi sütun eşleştirmesi var. Eski tek-dosya kaydı ('excelMeta') otomatik taşınır. */
+async function xlFiles() {
+  let fs = await DB.kget('excelFiles');
+  if (!fs) {
+    const o = await DB.kget('excelMeta');
+    fs = o ? [{ id: 'eski', name: o.file, sheet: o.sheet, date: o.date, count: o.count, map: o.map, headers: o.headers || [], hdrIdx: null, auto: false }] : [];
+    await DB.kset('excelFiles', fs);
+  }
+  return fs;
+}
+async function xlSaveFiles(changed) {
+  /* arka planda başka bir işlem listeyi değiştirmiş olabilir: sadece değişenleri yaz */
+  const cur = await xlFiles();
+  for (const f of changed) { const i = cur.findIndex(x => x.id === f.id); if (i >= 0) cur[i] = f; }
+  await DB.kset('excelFiles', cur);
+}
+const xlFid = r => r.f || 'eski';
 async function loadExcel() {
   if (XL.rows) return XL.rows;
   if (XL.loading) return XL.loading;
   XL.loading = (async () => {
-    XL.meta = await DB.kget('excelMeta');
-    const rows = await DB.all('excel');
+    XL.files = await xlFiles(); XL.byId = new Map(XL.files.map(f => [f.id, f]));
+    const rows = (await DB.all('excel')).filter(r => XL.byId.has(xlFid(r)));
     XL.rows = rows; XL.byProt = new Map();
-    const pc = XL.meta ? XL.meta.map.indexOf('protokol') : -1;
-    if (pc >= 0) for (const r of rows) { const p = digits(r.c[pc]); if (p) XL.byProt.set(p, r); }
+    for (const r of rows) { const pc = XL.byId.get(xlFid(r)).map.indexOf('protokol'); if (pc >= 0) { const p = digits(r.c[pc]); if (p) XL.byProt.set(p, r); } }
     return rows;
   })();
   return XL.loading;
 }
-function xlField(r, role) { const m = XL.meta?.map || []; const vals = []; m.forEach((ro, i) => { if (ro === role && r.c[i]) vals.push(r.c[i]); }); return vals.join(' '); }
+function xlReset() { XL.rows = null; XL.loading = null; }
+function xlMeta(r) { return XL.byId?.get(xlFid(r)) || null; }
+function xlField(r, role) { const m = xlMeta(r)?.map || []; const vals = []; m.forEach((ro, i) => { if (ro === role && r.c[i]) vals.push(r.c[i]); }); return vals.join(' '); }
 function xlName(r) { return (xlField(r, 'adsoyad') || [xlField(r, 'ad'), xlField(r, 'soyad')].join(' ')).trim(); }
 
 /* ---------------- Drive klasörü (sadece okuma) ---------------- */
@@ -360,7 +382,7 @@ const PAGES = [
   ['inj', '💉 Enjeksiyon'], ['reqs', '📨 Talepler'], ['days', '🗂️ Günler ve Yerler'], ['settings', '⚙️ Ayarlar ve Yedek'], ['help', '❓ Yardım']
 ];
 let current = 'home';
-async function nav(p, arg) {
+async function nav(p, arg) { SEARCH_REFRESH = null;
   current = p;
   $$('nav button[data-p]').forEach(b => b.classList.toggle('on', b.dataset.p === p));
   const m = $('main'); m.innerHTML = '<p class="muted">Yükleniyor…</p>'; m.scrollTop = 0;
@@ -387,7 +409,7 @@ VIEWS.home = async (m) => {
   const reqs = (await DB.all('reqs')).filter(r => r.status !== 'Gönderildi');
   const late = reqs.filter(r => r.due && r.due < today).length;
   const lastBk = await DB.kget('lastBackup');
-  const xm = await DB.kget('excelMeta');
+  const xfs = await xlFiles(); const xm = xfs.length ? { count: xfs.reduce((t, f) => t + (f.count || 0), 0) } : null;
   const uname = await DB.kget('userName');
   const dueSoon = reqs.filter(r => r.due && r.due >= today && r.due <= addDays(today, 1));
   const todayK = docs.filter(d => (d.createdAt || '').slice(0, 10) === today && d.status === 'kontrol').length;
@@ -408,7 +430,7 @@ VIEWS.home = async (m) => {
   <div class="card" style="margin-top:18px"><div class="row" style="gap:40px">
     <div><div class="stat">${docs.length}</div><div class="muted">sistemdeki hasta evrakı</div></div>
     <div><div class="stat">${todayN}</div><div class="muted">bugün işlenen</div></div>
-    <div><div class="stat">${xm ? xm.count.toLocaleString('tr-TR') : '—'}</div><div class="muted">Excel listesindeki satır</div></div>
+    <div><div class="stat">${xm ? xm.count.toLocaleString('tr-TR') : '—'}</div><div class="muted">Excel listelerindeki satır${xfs.length > 1 ? ` (${xfs.length} dosya)` : ''}</div></div>
   </div></div>
   ${!xm ? `<div class="warnbox">Excel listeniz henüz yüklenmedi. <b>Ayarlar ve Yedek</b> sayfasından yükleyebilirsiniz. Excel dosyanız değiştirilmez, sadece okunur.</div>` : ''}
   ${!lastBk || lastBk < addDays(today, -7) ? `<div class="warnbox">Son 7 gündür yedek alınmadı. <a href="#" data-go="settings">Yedek almak için tıklayın</a>.</div>` : ''}`;
@@ -418,7 +440,7 @@ VIEWS.home = async (m) => {
 
 /* ---------- PDF işle ---------- */
 VIEWS.process = async (m) => {
-  const xm = await DB.kget('excelMeta');
+  const xm = (await xlFiles()).length;
   const dh = await DB.kget('driveHandle');
   m.innerHTML = `
   <h2>Taranan PDF'i işle</h2>
@@ -506,7 +528,7 @@ function bindDocTable(root) {
 VIEWS.review = async (m, arg) => {
   let list;
   if (arg?.id) list = [await DB.get('docs', arg.id)].filter(Boolean);
-  else { list = await DB.byIndex('docs', 'status', 'kontrol'); list.sort((a, b) => (a.batch + String(a.order).padStart(5, '0')).localeCompare(b.batch + String(b.order).padStart(5, '0'))); }
+  else { list = await DB.byIndex('docs', 'status', 'kontrol'); list.sort((a, b) => String(a.batch).localeCompare(String(b.batch)) || (a.order || 0) - (b.order || 0)); }
   if (!list.length) { m.innerHTML = `<h2>Kontrol bekleyen evrak yok 🎉</h2><p class="sub">Programın emin olamadığı evraklar burada sıraya girer.</p>`; return; }
   let idx = 0;
   await loadExcel();
@@ -605,6 +627,8 @@ async function drawThumbs(blob, el, d) {
   initPdfJs();
   const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
   el.innerHTML = '';
+  /* düğmeler küçük resimler çizilirken de çalışsın */
+  el.onclick = e => { const b = e.target.closest('[data-split]'); if (b) doSplit(b); };
   for (let i = 1; i <= pdf.numPages; i++) {
     const c = await renderPage(pdf, i, 300);
     const w = document.createElement('div'); w.className = 'thumb';
@@ -612,7 +636,9 @@ async function drawThumbs(blob, el, d) {
     c.style.cursor = 'zoom-in'; c.onclick = () => openBlob(blob);
     el.appendChild(w);
   }
-  $$('[data-split]', el).forEach(b => b.onclick = async () => {
+  await pdf.destroy();
+  async function doSplit(b) {
+    if (doSplit.busy) return; doSplit.busy = true; try {
     const at = +b.dataset.split;
     if (!confirm(`Sayfa ${at} ve sonrası yeni bir hasta olarak ayrılsın mı?`)) return;
     const src = await PDFLib.PDFDocument.load(new Uint8Array(await blob.arrayBuffer()));
@@ -628,8 +654,8 @@ async function drawThumbs(blob, el, d) {
     await autoReadDoc(nd, bb);
     await DB.put('docs', nd);
     toast('Ayrıldı. Yeni parça kontrol listesine eklendi.'); nav('review', d.status === 'kontrol' ? undefined : { id: d.id });
-  });
-  await pdf.destroy();
+    } finally { doSplit.busy = false; }
+  }
 }
 
 /* ---------- Ara ---------- */
@@ -645,8 +671,9 @@ VIEWS.search = async (m, arg) => {
   <div id="sr"></div>`;
   const q = $('#q'); q.focus();
   $('#sinfo').textContent = 'Liste hazırlanıyor…';
-  await loadExcel(); const dfiles = await driveFiles();
-  $('#sinfo').textContent = `${(XL.rows?.length || 0).toLocaleString('tr-TR')} Excel satırı, ${dfiles.length.toLocaleString('tr-TR')} Drive dosyası`;
+  await loadExcel(); await driveFiles();
+  const sinfo = () => { $('#sinfo') && ($('#sinfo').textContent = `${(XL.files?.length || 0)} Excel dosyasında ${(XL.rows?.length || 0).toLocaleString('tr-TR')} satır, ${(DRIVE.files || []).length.toLocaleString('tr-TR')} Drive dosyası`); };
+  sinfo(); SEARCH_REFRESH = async () => { await loadExcel(); sinfo(); if (q.value.trim().length >= 2) run(); };
   const picked = new Map(); /* paket için seçilenler */
   const updSel = () => {
     const s = $('#sel'); if (!picked.size) { s.style.display = 'none'; return; }
@@ -678,14 +705,19 @@ VIEWS.search = async (m, arg) => {
       if (inj.length || toks.length) html += `<div class="card"><h3>Enjeksiyon kayıtları (${inj.length})</h3>${inj.slice(0, 50).map(r => injCard(r, ds[0])).join('') || '<p class="muted">Bulunamadı.</p>'}</div>`;
     }
     if ($('#sx').checked && XL.rows?.length) {
-      const hits = []; for (const r of XL.rows) { if (match(r.n)) { hits.push(r); if (hits.length >= 200) break; } }
-      const hdr = XL.meta.headers;
-      const cols = XL.meta.map.map((ro, i) => ro ? i : -1).filter(i => i >= 0);
-      html += `<div class="card"><h3>Excel listesi (${hits.length >= 200 ? '200+' : hits.length})</h3><p class="muted" style="margin-top:-6px">"${esc(XL.meta.file)}" dosyasının ${fmtDate(XL.meta.date)} tarihli kopyasından. Excel dosyanız değiştirilmez.</p>
-      ${hits.length ? `<div class="tbl-wrap"><table><thead><tr><th>Satır</th>${cols.map(i => `<th>${esc(hdr[i] || ROLES[XL.meta.map[i]])}</th>`).join('')}<th></th></tr></thead><tbody>${hits.map(r => `<tr><td class="muted">${r.row}</td>${cols.map(i => `<td>${esc(r.c[i])}</td>`).join('')}<td><button class="btn s" data-find="${esc(xlName(r))}">Evrakını bul</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Bulunamadı.</p>'}</div>`;
+      const groups = new Map(); let total = 0;
+      for (const r of XL.rows) { if (match(r.n)) { const f = xlFid(r); if (!groups.has(f)) groups.set(f, []); groups.get(f).push(r); if (++total >= 300) break; } }
+      if (!groups.size) html += `<div class="card"><h3>Excel listeleri (0)</h3><p class="muted">${XL.files.map(f => '"' + esc(f.name) + '"').join(', ')} içinde bulunamadı.</p></div>`;
+      for (const [fid, hits] of groups) {
+        const meta = XL.byId.get(fid); const hdr = meta.headers || [];
+        const cols = meta.map.map((ro, i) => ro ? i : -1).filter(i => i >= 0);
+        html += `<div class="card xlres" data-xf="${esc(meta.name)}"><h3>📗 Excel: ${esc(meta.name)} (${total >= 300 ? hits.length + '+' : hits.length})</h3><p class="muted" style="margin-top:-6px">Bu sonuçlar <b>"${esc(meta.name)}"</b> dosyasının "${esc(meta.sheet)}" sayfasından geliyor (son güncelleme ${fmtDate(meta.date)}${meta.time ? ' ' + meta.time : ''}). Excel dosyanız değiştirilmez.</p>
+        <div class="tbl-wrap"><table><thead><tr><th>Satır</th>${cols.map(i => `<th>${esc(hdr[i] || ROLES[meta.map[i]])}</th>`).join('')}<th></th></tr></thead><tbody>${hits.map(r => `<tr><td class="muted">${r.row}</td>${cols.map(i => `<td>${esc(r.c[i])}</td>`).join('')}<td><button class="btn s" data-find="${esc(xlName(r))}">Evrakını bul</button></td></tr>`).join('')}</tbody></table></div></div>`;
+      }
     }
+    const dfiles = DRIVE.files || [];
     if ($('#sv').checked && dfiles.length) {
-      const hits = dfiles.filter(f => match(norm(f.path))).slice(0, 100);
+      const hits = dfiles.filter(f => match(f.dn ??= norm(f.path + ' ' + (dateFromFilename(f.name) ? fmtDate(dateFromFilename(f.name)) : '')))).slice(0, 100);
       html += `<div class="card"><h3>Drive klasörü (${hits.length})</h3><p class="muted" style="margin-top:-6px">Dosya adlarında arandı. Dosyalar sadece okunur, yerleri ve adları değişmez.</p>${hits.map(f => `<div class="res"><div class="h"><label><input type="checkbox" class="pick" data-k="v:${esc(f.path)}"> ${esc(f.path)}</label><button class="btn s" data-dopen="${esc(f.path)}">Aç</button></div></div>`).join('') || '<p class="muted">Bulunamadı.</p>'}</div>`;
     }
     out.innerHTML = html;
@@ -875,21 +907,25 @@ function printLabel(day, list) {
 
 /* ---------- Ayarlar ve yedek ---------- */
 VIEWS.settings = async (m) => {
-  const xm = await DB.kget('excelMeta');
+  const xfs = await xlFiles();
   const dh = await DB.kget('driveHandle'); const dfi = await driveFiles();
   const oh = await DB.kget('outHandle');
   const lastBk = await DB.kget('lastBackup');
   const fsOK = 'showDirectoryPicker' in window;
   const est = navigator.storage?.estimate ? await navigator.storage.estimate() : null;
   m.innerHTML = `<h2>Ayarlar ve yedek</h2>
-  <div class="card"><h3>1. Excel listesi (sadece okunur)</h3>
-    <p class="muted">Kendi tuttuğunuz Excel dosyasını seçin. Program dosyanın bir <b>kopyasını okur</b>, Excel dosyanızda hiçbir şeyi değiştirmez. Excel'e yeni satır ekledikten sonra buradan tekrar yüklemeniz yeterli.</p>
-    ${xm ? `<div class="note">Yüklü: <b>${esc(xm.file)}</b> · ${esc(xm.sheet)} sayfası · ${xm.count.toLocaleString('tr-TR')} satır · ${fmtDate(xm.date)} tarihinde yüklendi</div>` : ''}
-    <input type="file" id="xf" accept=".xlsx,.xls,.xlsm,.csv"><div id="xmap"></div></div>
+  <div class="card"><h3>1. Excel listeleri (sadece okunur)</h3>
+    <p class="muted">Tuttuğunuz Excel dosyalarını buraya ekleyin, <b>birden fazla dosya</b> ekleyebilirsiniz. Program dosyaları <b>sadece okur</b>, içlerinde hiçbir şeyi değiştirmez. Excel'de değişiklik yapıp kaydettiğinizde program bunu <b>kendisi fark eder</b> ve yenilikleri alır, dosyayı tekrar yüklemeniz gerekmez. Excel dosyası bilgisayarda (ya da bilgisayardaki Google Drive klasöründe) durmalıdır.</p>
+    ${xfs.map(f => `<div class="note xlitem"><div class="row" style="justify-content:space-between"><div>📗 <b>${esc(f.name)}</b> · ${esc(f.sheet || '')} sayfası · ${(f.count || 0).toLocaleString('tr-TR')} satır · son güncelleme ${fmtDate(f.date)}${f.time ? ' ' + f.time : ''}<br>
+      ${f.auto ? (f.missing ? '<span style="color:#cf222e">⚠️ Dosya yerinde bulunamadı (taşındı ya da adı değişti). Yeni yerinden tekrar ekleyin.</span>' : '<span style="color:#1a7f37">🔄 Otomatik takipte: değişiklikler kendiliğinden gelir.</span>') : '<span class="muted">Otomatik takip yok. Takip için bu dosyayı "Excel dosyası ekle" ile bir kez yeniden seçin.</span>'}
+      ${f.warn ? `<br><span style="color:#9a6700">⚠️ ${esc(f.warn)}</span>` : ''}</div>
+      <div class="row"><button class="btn s" data-xremap="${f.id}">Sütunları düzelt</button><button class="btn s" data-xdel="${f.id}">Listeden çıkar</button></div></div></div>`).join('')}
+    <div class="row"><button class="btn p" id="xadd">➕ Excel dosyası ekle</button>${xfs.some(f => f.auto) ? '<button class="btn" id="xnow">🔄 Şimdi kontrol et</button>' : ''}<span id="xnowst" class="muted"></span></div>
+    <input type="file" id="xf" accept=".xlsx,.xls,.xlsm,.csv" style="display:none"><div id="xmap"></div></div>
   <div class="card"><h3>2. Drive klasörü (sadece okunur)</h3>
     <p class="muted">Bilgisayarınızda Google Drive klasörü varsa (ör. "G:\\Drive'ım\\Arşiv") burada seçin. Program bu klasörü <b>sadece okuma izniyle</b> açar: dosya ekleyemez, silemez, adını değiştiremez. Klasördeki dosyaları aramada gösterir ve eski PDF'leri işlemek için okur.</p>
     ${!fsOK ? '<div class="badbox">Bu tarayıcı klasör seçmeyi desteklemiyor. Lütfen Google Chrome ya da Microsoft Edge kullanın.</div>' : ''}
-    ${dh ? `<div class="note">Seçili: <b>${esc(dh.name)}</b> · ${dfi.length.toLocaleString('tr-TR')} dosya listelendi</div>` : ''}
+    ${dh ? `<div class="note">Seçili: <b>${esc(dh.name)}</b> · ${dfi.length.toLocaleString('tr-TR')} dosya listelendi${(await DB.kget('driveIndexTime')) ? ' · son kontrol ' + esc(await DB.kget('driveIndexTime')) : ''}<br><span style="color:#1a7f37">🔄 Klasöre eklenen yeni dosyalar program açıkken kendiliğinden listeye girer.</span></div>` : ''}
     <div class="row"><button class="btn" id="dsel" ${fsOK ? '' : 'disabled'}>${dh ? 'Başka klasör seç' : 'Drive klasörünü seç'}</button>${dh ? '<button class="btn" id="dref">Listeyi yenile</button>' : ''}<span id="dst" class="muted"></span></div></div>
   <div class="card"><h3>3. Programın kendi klasörü (isimlendirilmiş PDF'ler buraya kaydedilir)</h3>
     <p class="muted">Hasta hasta ayrılmış PDF'ler program içinde saklanır. İsterseniz bilgisayarda <b>yeni, boş bir klasör</b> seçin (ör. "Belgeler\\Arşiv Asistanı"), program PDF'leri oraya ay ve gün klasörleri halinde kaydeder. Drive klasörünüzü veya Excel'in bulunduğu klasörü <b>seçmeyin</b>, program buna zaten izin vermez.</p>
@@ -904,7 +940,26 @@ VIEWS.settings = async (m) => {
     <p class="muted" style="margin-top:12px">Sesle giriş: <b>${{ available: 'hazır (bilgisayarın içinde çalışıyor)', downloadable: 'Türkçe ses paketi ilk kullanımda indirilecek', downloading: 'Türkçe ses paketi iniyor', unavailable: 'bu bilgisayarda cihaz içi Türkçe tanıma yok', yok: 'bu tarayıcıda yok, Chrome\'u güncelleyin', bulut: 'Google üzerinden çalışıyor' }[await voiceStatus()] || '?'}</b>. Söyledikleriniz bilgisayardan dışarı gönderilmez.</p></div>
   <div class="card" id="trbox"></div>
   <div class="card"><h3>Program hakkında</h3><p class="muted">Arşiv Asistanı sürüm ${VERSION} (${VERSION_DATE}). Hasta bilgileri internete gönderilmez; tüm okuma işlemleri bu bilgisayarda yapılır. Yeni sürüm geldiğinde dosyayı yenisiyle değiştirmeniz yeterli, kayıtlarınız silinmez.</p></div>`;
-  $('#xf').onchange = e => e.target.files[0] && excelImport(e.target.files[0], $('#xmap'));
+  $('#xf').onchange = e => e.target.files[0] && excelImport(e.target.files[0], $('#xmap'), null);
+  $('#xadd').onclick = async () => {
+    if (!window.showOpenFilePicker) { $('#xf').click(); return; }
+    try {
+      const [h] = await window.showOpenFilePicker({ id: 'excel', multiple: false, types: [{ description: 'Excel', accept: { 'application/vnd.ms-excel': ['.xls', '.xlsx', '.xlsm', '.csv'] } }] });
+      excelImport(await h.getFile(), $('#xmap'), h);
+    } catch (e) { if (e.name !== 'AbortError') toast(e.message); }
+  };
+  if ($('#xnow')) $('#xnow').onclick = async () => { $('#xnowst').textContent = 'Kontrol ediliyor…'; await askAutoPermission(); const r = await autoRefresh(false, true); $('#xnowst').textContent = r ? (r.xl ? `${r.xl} dosyada yenilik vardı, alındı.` : 'Excel dosyalarında yenilik yok.') : ''; if (r?.xl) nav('settings'); };
+  $$('[data-xdel]', m).forEach(b => b.onclick = async () => {
+    const f = xfs.find(x => x.id === b.dataset.xdel);
+    if (!confirm(`"${f.name}" programın listesinden çıkarılsın mı? Excel dosyanız silinmez ve değişmez, sadece program artık onu okumaz.`)) return;
+    await xlRemove(f.id); toast('Listeden çıkarıldı. Excel dosyanız olduğu gibi duruyor.'); nav('settings');
+  });
+  $$('[data-xremap]', m).forEach(b => b.onclick = async () => {
+    const f = xfs.find(x => x.id === b.dataset.xremap); const h = await DB.kget('xlh_' + f.id);
+    if (!h) { toast('Bu dosya için "Excel dosyası ekle" ile dosyayı yeniden seçin.', 5000); return; }
+    if ((await h.queryPermission({ mode: 'read' })) !== 'granted' && (await h.requestPermission({ mode: 'read' })) !== 'granted') { toast('İzin verilmedi.'); return; }
+    try { excelImport(await h.getFile(), $('#xmap'), h, f); $('#xmap').scrollIntoView({ behavior: 'smooth' }); } catch (e) { toast('Dosya açılamadı: ' + e.message, 5000); }
+  });
   if ($('#dsel')) $('#dsel').onclick = async () => {
     try {
       const h = await window.showDirectoryPicker({ id: 'drive', mode: 'read' });
@@ -921,64 +976,162 @@ VIEWS.settings = async (m) => {
     } catch (e) { if (e.name !== 'AbortError') toast(e.message); }
   };
   if ($('#oall')) $('#oall').onclick = async () => { toast('Kaydediliyor…'); const n = await exportDocs(await DB.all('docs'), false); toast(`${n} dosya kaydedildi.`); };
-  transferUI($('#trbox'));
+  syncUI($('#trbox'));
   $('#snameok').onclick = async () => { await DB.kset('userName', $('#sname').value.trim()); toast('Kaydedildi.'); };
   $('#bk').onclick = () => backup(true);
   $('#bk2').onclick = () => backup(false);
   $('#rs').onchange = e => e.target.files[0] && restore(e.target.files[0]);
 };
-async function indexDrive(h, st) {
-  const out = []; st.textContent = 'Dosyalar listeleniyor…';
-  await walkDir(h, '', out, n => st.textContent = `${n} dosya bulundu…`);
-  DRIVE.files = out; await DB.kset('driveIndex', out); await DB.kset('driveIndexDate', isoToday());
-  toast(`${out.length} dosya listelendi.`);
+async function indexDrive(h, st, quiet = false) {
+  const out = []; if (st) st.textContent = 'Dosyalar listeleniyor…';
+  await walkDir(h, '', out, n => st && (st.textContent = `${n} dosya bulundu…`));
+  const before = (DRIVE.files || []).length;
+  DRIVE.files = out; await DB.kset('driveIndex', out); await DB.kset('driveIndexDate', isoToday()); await DB.kset('driveIndexTime', fmtDate(isoToday()) + ' ' + hhmm());
+  if (!quiet) toast(`${out.length} dosya listelendi.`);
+  return out.length - before;
 }
-async function excelImport(file, box) {
+function hhmm(d = new Date()) { return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+function xlRead(buf) {
+  const wb = XLSX.read(new Uint8Array(buf), { type: 'array', cellDates: true, dense: true });
+  return wb.SheetNames.map(n => ({ n, rows: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }) }));
+}
+function xlHeaderIdx(rows) {
+  for (let i = 0; i < Math.min(10, rows.length); i++) { const t = rows[i].map(v => norm(v)).join(' '); if (/\b(AD|ADI|SOYAD|SOYADI|PROTOKOL|TARIH|BOLUM)\b/.test(t)) return i; }
+  return -1;
+}
+const xlRange = fid => fid === 'eski' ? IDBKeyRange.bound(-Infinity, Infinity) : IDBKeyRange.bound(fid + ':', fid + ':￿');
+async function xlDeleteKeys(keys) {
+  for (let i = 0; i < keys.length; i += 5000) await new Promise((res, rej) => { const t = DB.db.transaction('excel', 'readwrite'); const st = t.objectStore('excel'); for (const k of keys.slice(i, i + 5000)) st.delete(k); t.oncomplete = () => res(); t.onerror = () => rej(t.error); });
+}
+/* Excel satırlarını programın kendi kopyasına yazar. Önce yenileri yazılır, sonra artık olmayanlar silinir: arama hiç boş kalmaz. */
+async function xlStore(meta, rows, onp) {
+  const { id, map } = meta; const ncol = map.length; const start = (meta.hdrIdx ?? -1) + 1;
+  const keep = new Set(); const batch = []; let n = 0;
+  for (let i = start; i < rows.length; i++) {
+    const r = rows[i]; if (!r || !r.some(v => v !== '')) continue;
+    const c = Array.from({ length: ncol }, (_, j) => map[j] ? excelCellToStr(r[j]) : '');
+    const extra = c.map((v, j) => map[j] === 'tarih' ? findDates(v).map(d => fmtDate(d)).join(' ') : '').join(' ');
+    const key = id + ':' + i; keep.add(key);
+    batch.push({ id: key, f: id, row: i + 1, c, n: norm(c.join(' ') + ' ' + extra) }); n++;
+    if (batch.length >= 5000) { await DB.putMany('excel', batch.splice(0)); onp && onp(n); await sleep(0); }
+  }
+  if (batch.length) await DB.putMany('excel', batch);
+  const old = await DB.p(DB.tx('excel').getAllKeys(xlRange(id)));
+  await xlDeleteKeys(old.filter(k => !keep.has(k)));
+  meta.count = n; meta.date = isoToday(); meta.time = hhmm();
+  return n;
+}
+async function xlRemove(fid) {
+  await xlDeleteKeys(await DB.p(DB.tx('excel').getAllKeys(xlRange(fid))));
+  await DB.del('kv', 'xlh_' + fid);
+  await DB.kset('excelFiles', (await xlFiles()).filter(f => f.id !== fid));
+  xlReset();
+}
+/* Dosya ekleme / sütun düzeltme ekranı. handle varsa dosya otomatik takibe alınır. */
+async function excelImport(file, box, handle, existing = null) {
   box.innerHTML = '<p class="muted">Excel okunuyor, büyük dosyalarda bir dakika sürebilir…</p>'; await sleep(50);
-  let wb;
-  try { wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type: 'array', cellDates: true, dense: true }); } catch (e) { box.innerHTML = `<div class="badbox">Excel okunamadı: ${esc(e.message)}</div>`; return; }
-  const sheets = wb.SheetNames.map(n => ({ n, rows: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }) }));
+  let sheets;
+  try { sheets = xlRead(await file.arrayBuffer()); } catch (e) { box.innerHTML = `<div class="badbox">Excel okunamadı: ${esc(e.message)}</div>`; return; }
   sheets.sort((a, b) => b.rows.length - a.rows.length);
-  let sh = sheets[0];
+  let sh = (existing && sheets.find(s => s.n === existing.sheet)) || sheets[0];
   const draw = () => {
     const rows = sh.rows; const ncol = Math.min(30, Math.max(...rows.slice(0, 300).map(r => r.length), 0));
-    /* başlık satırı var mı? */
-    let hdrIdx = -1;
-    for (let i = 0; i < Math.min(10, rows.length); i++) { const t = rows[i].map(v => norm(v)).join(' '); if (/\b(AD|ADI|SOYAD|SOYADI|PROTOKOL|TARIH|BOLUM)\b/.test(t)) { hdrIdx = i; break; } }
+    const hdrIdx = xlHeaderIdx(rows);
     const sample = rows.slice(hdrIdx + 1, hdrIdx + 400).filter(r => r.some(v => v !== ''));
-    const guess = []; for (let c = 0; c < ncol; c++) guess.push(guessRole(sample.map(r => r[c]), hdrIdx >= 0 ? rows[hdrIdx][c] : ''));
+    let guess = []; for (let c = 0; c < ncol; c++) guess.push(guessRole(sample.map(r => r[c]), hdrIdx >= 0 ? rows[hdrIdx][c] : ''));
     /* İki ad sütunu varsa ilki ad, ikincisi soyad */
     const nameCols = guess.map((g, i) => g === 'isim' ? i : -1).filter(i => i >= 0);
     guess.forEach((g, i) => { if (g === 'isim') guess[i] = nameCols.length === 1 ? 'adsoyad' : (i === nameCols[0] ? 'ad' : i === nameCols[1] ? 'soyad' : ''); });
+    if (existing && existing.sheet === sh.n) guess = Array.from({ length: ncol }, (_, i) => existing.map[i] || '');
     const L = i => XLSX.utils.encode_col(i);
-    box.innerHTML = `<div class="note">Program sütunları tahmin etti. Yanlış olan varsa alttaki kutulardan düzeltin, sonra <b>Listeyi yükle</b>'ye basın.</div>
+    box.innerHTML = `<div class="note"><b>${esc(file.name)}</b>: program sütunları tahmin etti. Yanlış olan varsa alttaki kutulardan düzeltin, sonra <b>Listeyi yükle</b>'ye basın.</div>
     ${sheets.length > 1 ? `<label class="f">Sayfa<select id="xs">${sheets.map(s => `<option ${s === sh ? 'selected' : ''}>${esc(s.n)}</option>`).join('')}</select></label>` : ''}
     <div class="tbl-wrap" style="margin-top:8px"><table><thead><tr>${Array.from({ length: ncol }, (_, i) => `<th>${L(i)}<br><select data-c="${i}">${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${guess[i] === k ? 'selected' : ''}>${v}</option>`).join('')}</select></th>`).join('')}</tr></thead>
     <tbody>${rows.slice(Math.max(0, hdrIdx), Math.max(0, hdrIdx) + 8).map(r => `<tr>${Array.from({ length: ncol }, (_, i) => `<td>${esc(excelCellToStr(r[i]))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
-    <div class="row" style="margin-top:10px"><button class="btn p" id="xgo">Listeyi yükle (${(rows.length - hdrIdx - 1).toLocaleString('tr-TR')} satır)</button><span id="xst" class="muted"></span></div>`;
+    <div class="row" style="margin-top:10px"><button class="btn p" id="xgo">Listeyi yükle (${(rows.length - hdrIdx - 1).toLocaleString('tr-TR')} satır)</button><button class="btn" id="xcancel">Vazgeç</button><span id="xst" class="muted"></span></div>`;
     if ($('#xs')) $('#xs').onchange = e => { sh = sheets.find(s => s.n === e.target.value); draw(); };
+    $('#xcancel').onclick = () => { box.innerHTML = ''; };
     $('#xgo').onclick = async () => {
       const map = Array.from({ length: ncol }, (_, i) => $(`select[data-c="${i}"]`).value);
       if (!map.some(x => ['ad', 'soyad', 'adsoyad'].includes(x))) { toast('En az bir isim sütunu seçin.'); return; }
       $('#xgo').disabled = true;
       const headers = Array.from({ length: ncol }, (_, i) => hdrIdx >= 0 ? excelCellToStr(rows[hdrIdx][i]) : '');
-      await DB.clear('excel');
-      const batch = []; let n = 0;
-      for (let i = hdrIdx + 1; i < rows.length; i++) {
-        const r = rows[i]; if (!r.some(v => v !== '')) continue;
-        const c = Array.from({ length: ncol }, (_, j) => map[j] ? excelCellToStr(r[j]) : '');
-        const extra = c.map((v, j) => map[j] === 'tarih' ? findDates(v).map(d => fmtDate(d)).join(' ') : '').join(' ');
-        batch.push({ id: i, row: i + 1, c, n: norm(c.join(' ') + ' ' + extra) }); n++;
-        if (batch.length >= 5000) { await DB.putMany('excel', batch.splice(0)); $('#xst').textContent = `${n.toLocaleString('tr-TR')} satır kaydedildi…`; await sleep(0); }
-      }
-      if (batch.length) await DB.putMany('excel', batch);
-      await DB.kset('excelMeta', { file: file.name, sheet: sh.n, date: isoToday(), count: n, map, headers });
-      XL.rows = null; XL.loading = null;
-      toast(`${n.toLocaleString('tr-TR')} satır yüklendi. Excel dosyanız değiştirilmedi.`, 5000); nav('settings');
+      const list = await xlFiles();
+      /* aynı isimli dosya (ya da düzeltilen dosya) yeniden seçildiyse onun yerine geçer */
+      const prev = existing || list.find(f => f.name === file.name);
+      const meta = { id: existing ? existing.id : 'x' + Date.now().toString(36), name: file.name, sheet: sh.n, map, headers, hdrIdx, auto: !!handle, lastModified: file.lastModified, size: file.size, warn: '' };
+      if (handle) await DB.kset('xlh_' + meta.id, handle);
+      const n = await xlStore(meta, rows, k => $('#xst').textContent = `${k.toLocaleString('tr-TR')} satır kaydedildi…`);
+      const cur = await xlFiles();
+      if (prev && prev.id !== meta.id) { await xlDeleteKeys(await DB.p(DB.tx('excel').getAllKeys(xlRange(prev.id)))); await DB.del('kv', 'xlh_' + prev.id); }
+      const out = cur.filter(f => f.id !== meta.id && (!prev || f.id !== prev.id)); const at = prev ? cur.findIndex(f => f.id === prev.id) : -1;
+      at >= 0 ? out.splice(at, 0, meta) : out.push(meta);
+      await DB.kset('excelFiles', out); xlReset();
+      toast(`${n.toLocaleString('tr-TR')} satır yüklendi.${handle ? ' Bu dosya artık otomatik takipte.' : ''} Excel dosyanız değiştirilmedi.`, 5000); nav('settings');
     };
   };
   draw();
 }
+/* ---------- Otomatik güncelleme: Excel dosyaları ve Drive klasörü (sadece okuma) ---------- */
+const AUTO = { busy: null, need: 0, last: 0, lastDrive: 0 };
+async function xlRefreshOne(meta, ask) {
+  const h = await DB.kget('xlh_' + meta.id); if (!h) return 'yok';
+  let p = await h.queryPermission({ mode: 'read' });
+  if (p !== 'granted' && ask) p = await h.requestPermission({ mode: 'read' });
+  if (p !== 'granted') return 'izin';
+  let file; try { file = await h.getFile(); } catch (e) { meta.missing = true; return 'bulunamadi'; }
+  meta.missing = false;
+  if (file.lastModified === meta.lastModified && file.size === meta.size) return 'ayni';
+  let sheets; try { sheets = xlRead(await file.arrayBuffer()); } catch (e) { meta.warn = 'Dosya şu an okunamadı (Excel\'de açık ya da kaydediliyor olabilir). Birazdan tekrar denenecek.'; return 'hata'; }
+  const sh = sheets.find(s => s.n === meta.sheet) || sheets.sort((a, b) => b.rows.length - a.rows.length)[0];
+  const hdrIdx = xlHeaderIdx(sh.rows);
+  const headers = meta.map.map((_, i) => hdrIdx >= 0 ? excelCellToStr(sh.rows[hdrIdx][i]) : '');
+  meta.warn = '';
+  if (sh.n !== meta.sheet) meta.warn = `"${meta.sheet}" sayfası bulunamadı, "${sh.n}" sayfası okundu. Gerekirse "Sütunları düzelt"e basın.`;
+  else if ((meta.headers || []).some(Boolean) && headers.join('|') !== meta.headers.join('|')) meta.warn = 'Excel\'deki sütun başlıkları değişmiş. Aramada yanlış sütun görürseniz "Sütunları düzelt"e basın.';
+  if (meta.hdrIdx != null) meta.hdrIdx = hdrIdx;
+  meta.sheet = sh.n;
+  await xlStore(meta, sh.rows);
+  meta.lastModified = file.lastModified; meta.size = file.size;
+  return 'guncellendi';
+}
+async function autoRefresh(ask = false, force = false) {
+  if (AUTO.busy) return AUTO.busy;
+  AUTO.busy = (async () => {
+    const res = { xl: 0, drive: 0, need: 0 };
+    try {
+      const fs = (await xlFiles()).filter(f => f.auto); const changed = [];
+      for (const f of fs) { const r = await xlRefreshOne(f, ask); if (r === 'guncellendi') res.xl++; if (r === 'izin') res.need++; changed.push(f); }
+      if (changed.length) await xlSaveFiles(changed);
+      if (res.xl) { xlReset(); await loadExcel(); }
+      if (await DB.kget('driveHandle')) {
+        if (force || Date.now() - AUTO.lastDrive > 10 * 60 * 1000) {
+          const h = await driveHandle(ask);
+          if (h) { try { res.drive = await indexDrive(h, null, true); AUTO.lastDrive = Date.now(); } catch (e) { console.warn('drive', e); } } else res.need++;
+        }
+      }
+      AUTO.need = res.need; AUTO.last = Date.now();
+      if (res.xl) toast(`Excel'deki yenilikler alındı (${res.xl} dosya).`, 4000);
+      if (res.xl || res.drive) SEARCH_REFRESH && SEARCH_REFRESH();
+    } catch (e) { console.warn('otomatik güncelleme', e); }
+    finally { autoBar(); }
+    return res;
+  })();
+  try { return await AUTO.busy; } finally { AUTO.busy = null; }
+}
+/* İzin isteme: tarayıcı bunu sadece tıklama anında yapar. Önce hepsine izin istenir, sonra okunur. */
+async function askAutoPermission() {
+  const hs = []; for (const f of await xlFiles()) { if (f.auto) { const h = await DB.kget('xlh_' + f.id); if (h) hs.push(h); } }
+  const d = await DB.kget('driveHandle'); if (d) hs.push(d);
+  for (const h of hs) { try { if ((await h.queryPermission({ mode: 'read' })) !== 'granted') await h.requestPermission({ mode: 'read' }); } catch (e) { } }
+  const sh = await DB.kget('syncHandle'); if (sh) { try { if ((await sh.queryPermission({ mode: 'readwrite' })) !== 'granted') await sh.requestPermission({ mode: 'readwrite' }); } catch (e) { } }
+}
+function autoBar() {
+  const b = $('#autobar'); if (!b) return;
+  if (AUTO.need) { b.style.display = ''; b.innerHTML = `<b>Excel ve Drive'daki yenilikler</b> için tarayıcı izin istiyor.<br><button class="btn s p" id="autook">İzin ver</button>`; $('#autook').onclick = async () => { await askAutoPermission(); AUTO.need = 0; await autoRefresh(false, true); await syncNow(false); }; }
+  else { b.style.display = AUTO.last ? '' : 'none'; b.innerHTML = AUTO.last ? `🔄 Excel ve Drive kontrol edildi: ${hhmm(new Date(AUTO.last))}${SY.last ? `<br>🏠 Hastane ↔ ev eşitlendi: ${hhmm(new Date(SY.last))}` : ''}` : ''; }
+}
+let SEARCH_REFRESH = null;
 function guessRole(vals, header) {
   const h = norm(header);
   if (h) {
@@ -1005,7 +1158,7 @@ function guessRole(vals, header) {
 }
 async function backup(withFiles) {
   toast('Yedek hazırlanıyor…', 10000);
-  const data = { app: 'arsivAsistani', version: VERSION, date: new Date().toISOString(), docs: await DB.all('docs'), inj: await DB.all('inj'), reqs: await DB.all('reqs'), excelMeta: await DB.kget('excelMeta') };
+  const data = { app: 'arsivAsistani', version: VERSION, date: new Date().toISOString(), docs: await DB.all('docs'), inj: await DB.all('inj'), reqs: await DB.all('reqs'), excelFiles: (await xlFiles()).map(({ id, name, sheet, count, date }) => ({ id, name, sheet, count, date })) };
   const z = new JSZip(); z.file('kayitlar.json', JSON.stringify(data));
   if (withFiles) for (const d of data.docs) { const f = await DB.get('files', d.id); if (f) z.file(`pdf/${d.id}.pdf`, f.blob); }
   download(await z.generateAsync({ type: 'blob' }), `ArsivAsistani_yedek_${fileDate(isoToday())}${withFiles ? '' : '_kayitlar'}.zip`);
@@ -1037,7 +1190,8 @@ VIEWS.help = async (m) => {
   m.innerHTML = `<h2>Nasıl kullanılır?</h2><p class="sub">Kısa ve adım adım.</p>
   <div class="row noprint" style="margin-bottom:14px"><button class="btn p" id="tourgo">▶ Tanıtım turunu başlat</button><button class="btn" id="hprint">🖨️ Bu kılavuzu yazdır</button></div>
   <div class="card"><h3>İlk kurulum (bir kez)</h3><ol>
-    <li><b>Ayarlar ve Yedek</b> sayfasında Excel listenizi seçin. Program sütunları tahmin eder, yanlış olan varsa düzeltip <b>Listeyi yükle</b>'ye basın. Excel dosyanız değişmez.</li>
+    <li><b>Ayarlar ve Yedek</b> sayfasında <b>Excel dosyası ekle</b>'ye basıp Excel dosyanızı seçin. Program sütunları tahmin eder, yanlış olan varsa düzeltip <b>Listeyi yükle</b>'ye basın. Birden fazla Excel dosyanız varsa her birini aynı şekilde ekleyin. Excel dosyalarınız değişmez.</li>
+    <li>Excel'e yeni satır yazıp kaydettiğinizde program bunu kendisi fark eder, tekrar yüklemeniz gerekmez. Tarayıcı bazen "izin" isterse soldaki menünün altındaki <b>İzin ver</b> düğmesine basın.</li>
     <li>Bilgisayarda Google Drive klasörü varsa onu da seçin. Program bu klasörü sadece okur.</li>
     <li>İsterseniz yeni, boş bir klasör oluşturup "Programın kendi klasörü" olarak seçin. İsimlendirilmiş PDF'ler oraya da kaydedilir.</li></ol></div>
   <div class="card"><h3>Her gün: gelen orderları işlemek</h3><ol>
@@ -1050,10 +1204,11 @@ VIEWS.help = async (m) => {
   <div class="card"><h3>Enjeksiyon onamı</h3><p>Hastayı yazın, doktorun yazdığı tarihi ve gün sayısını girip <b>Günleri oluştur</b>'a basın. Hasta geldikçe o günü "yapıldı" olarak işaretleyin, isterseniz o günün onamını PDF olarak ekleyin. Hasta hangi tarihten aranırsa aransın bütün günler birlikte görünür.</p></div>
   <div class="card"><h3>Evrak talepleri</h3><p>Bir yerden evrak istendiğinde <b>Talepler</b> sayfasına yazın. Evrakları arayıp talebe ekleyin, <b>Tek PDF yap</b> ile gönderime hazırlayın, gönderince durumu "Gönderildi" yapın. Böylece kime ne verildiği kayıtlı kalır.</p></div>
   <div class="card"><h3>Evde kaldığınız yerden devam etmek</h3><ol>
-    <li>Hastanede iş bitince <b>Ayarlar ve Yedek → Hastane ↔ ev taşıma</b> bölümünde bir şifre yazıp <b>Dışarı ver</b>'e basın. İnen dosyayı USB belleğe kopyalayın.</li>
-    <li>Evde aynı adresi açın, aynı yerde şifreyi yazıp <b>İçeri al</b> ile dosyayı seçin. Kayıtlar birleşir.</li>
-    <li>Ertesi sabah evde yaptıklarınızı aynı yolla hastaneye geri taşıyın.</li>
-    <li>Evdeki bilgisayarda Excel listesini bir kez yüklemeniz gerekir.</li></ol></div>
+    <li>Bir kez kurulur: Google Drive'da <b>yeni, boş</b> bir klasör açın ("Arşiv Asistanı Eşitleme"). Hastanede <b>Ayarlar ve Yedek → Hastane ↔ ev</b> bölümünde "Hastane"yi seçin, bir şifre yazın, <b>Klasörü seç ve başlat</b> ile o klasörü seçin.</li>
+    <li>Evde programı açın, aynı yerde "Ev"i seçin, <b>aynı şifreyi</b> yazıp aynı klasörü seçin. Kayıtlar ve PDF'ler gelir.</li>
+    <li>Bundan sonra bir şey yapmanız gerekmez: iki bilgisayar da açıkken kendiliğinden eşitlenir. Tarayıcı izin isterse sol menünün altındaki <b>İzin ver</b>'e basın.</li>
+    <li>Program sadece bu yeni klasöre şifreli dosya yazar, öbür Drive klasörlerinize dokunmaz.</li>
+    <li>Evdeki bilgisayarda Excel dosyalarını bir kez eklemeniz gerekir.</li></ol></div>
   <div class="card"><h3>Önemli</h3><ul>
     <li>Kayıtlar bu bilgisayarda, tarayıcının içinde durur. Tarayıcı geçmişini temizlerken <b>"site verileri / çerezler"</b> seçeneğini işaretlemeyin.</li>
     <li>Haftada bir <b>Ayarlar ve Yedek</b> sayfasından yedek alın.</li>
@@ -1064,7 +1219,7 @@ VIEWS.help = async (m) => {
 
 /* ---------------- başlat ---------------- */
 async function start() {
-  $('nav').innerHTML = `<h1>📁 Arşiv Asistanı<small>Sürüm ${VERSION}</small></h1>` + PAGES.map(([p, t]) => `<button data-p="${p}"><span>${t}</span><span class="badge" style="display:none"></span></button>`).join('') + `<div class="foot"><div style="margin-bottom:8px">Yazı boyutu: <button class="fz" data-fz="-1">A−</button> <button class="fz" data-fz="1">A+</button></div>Hasta bilgileri bu bilgisayardan dışarı gönderilmez.</div>`;
+  $('nav').innerHTML = `<h1>📁 Arşiv Asistanı<small>Sürüm ${VERSION}</small></h1>` + PAGES.map(([p, t]) => `<button data-p="${p}"><span>${t}</span><span class="badge" style="display:none"></span></button>`).join('') + `<div class="foot"><div style="margin-bottom:8px">Yazı boyutu: <button class="fz" data-fz="-1">A−</button> <button class="fz" data-fz="1">A+</button></div>Hasta bilgileri bu bilgisayardan dışarı gönderilmez.</div><div id="autobar" class="autobar" style="display:none"></div>`;
   $$('.fz').forEach(b => b.onclick = async () => { const s = Math.min(1.6, Math.max(0.8, ((await DB.kget('fontScale')) || 1) + 0.1 * b.dataset.fz)); await DB.kset('fontScale', +s.toFixed(2)); applyFontScale(); });
   $$('nav button[data-p]').forEach(b => b.onclick = () => nav(b.dataset.p));
   $('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
@@ -1074,8 +1229,15 @@ async function start() {
   await nav('home');
   if (!(await DB.kget('tourDone'))) setTimeout(() => startTour(), 600);
   autoBackup();
+  setTimeout(() => autoRefresh(false, true), 2500);
+  setInterval(() => autoRefresh(false), 3 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - AUTO.last > 60 * 1000) autoRefresh(false); });
+  /* hastane <-> ev eşitleme: açılışta, 2 dakikada bir, pencereye dönünce; sekme kapanırken son değişiklikler yazılır */
+  setTimeout(() => syncNow(false), 4000);
+  setInterval(() => syncNow(false), 2 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') syncNow(false, true); else if (Date.now() - SY.last > 30 * 1000) syncNow(false); });
   /* yazı okuma motorunu arka planda hazırla */
   setTimeout(() => getOcr().catch(e => console.warn('OCR hazırlanamadı', e)), 1500);
 }
 window.addEventListener('DOMContentLoaded', start);
-window.__arsiv = { DB, norm, findDates, guessName, dateFromFilename, processPdfFile, getOcr, readBarcode, loadExcel, XL, get parseSpoken() { return parseSpoken; }, get spokenDate() { return spokenDate; } };
+window.__arsiv = { DB, norm, findDates, guessName, dateFromFilename, processPdfFile, getOcr, readBarcode, loadExcel, XL, autoRefresh, xlFiles, AUTO, excelImport, DRIVE, get syncNow() { return syncNow; }, get sySetup() { return sySetup; }, get SY() { return SY; }, get parseSpoken() { return parseSpoken; }, get spokenDate() { return spokenDate; } };

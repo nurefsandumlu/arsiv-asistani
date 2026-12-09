@@ -4,11 +4,11 @@ const PAGE_HELP = {
   process: ['PDF İşle', ['Evrakların zımbasını sökün, desteyi tarihlerine bakmadan olduğu gibi tarayın.', 'Taranan PDF dosyasını ortadaki kesikli kutuya sürükleyin (ya da kutuya tıklayıp dosyayı seçin).', 'Program barkodlu her sayfayı yeni hasta sayar, onamlı ve onamsız evrakları kendisi ayırır, isim ve tarihi okur. Bekleyin, ilerleme çubuğu dolacak.', 'Bitince "Kontrol bekleyenlere geç" düğmesi çıkarsa ona basın.']],
   review: ['Kontrol Et', ['Burada programın emin olamadığı evraklar sırayla gelir.', 'Soldaki etiket resmine bakın. İsim ve tarih doğruysa Enter\'a basın, yanlışsa düzeltip Enter\'a basın.', 'İsterseniz F2\'ye basıp "Ayşe Yılmaz, 1 Aralık 2026" gibi söyleyin, kutular dolar. Sonra "kaydet" deyin.', 'Aşağıdaki sayfalardan biri aslında başka bir hastaya aitse altındaki "Buradan ayır" düğmesine basın.']],
   voice: ['Sesle Kayıt', ['Barkodu olmayan evraklar için kullanılır.', '"Konuş" düğmesine basın ve evrakı okuyun: "Mehmet Öz, 3 Aralık 2026, kutu 4".', 'Kutular dolunca doğruysa Enter\'a basın ya da "kaydet" deyin.', '"Sürekli dinle" işaretliyse program her kayıttan sonra kendiliğinden tekrar dinler.']],
-  search: ['Ara', ['Büyük kutuya ismin bir kısmını, protokol numarasını ya da tarihi yazın. Türkçe harf kullanmanız gerekmez.', 'Sonuçlar Excel listesinden, programdaki evraklardan, enjeksiyonlardan ve Drive klasöründen birlikte gelir.', '"Aç" ile evrakı görürsünüz. "Evrakını bul" Excel satırındaki hastanın evraklarını arar.', 'Birkaç evrakı işaretleyip "Tek PDF yap" derseniz hepsi tek dosyada birleşir.']],
+  search: ['Ara', ['Büyük kutuya ismin bir kısmını, protokol numarasını ya da tarihi yazın. Türkçe harf kullanmanız gerekmez.', 'Sonuçlar Excel dosyalarınızdan (her sonucun hangi dosyadan geldiği yazar), programdaki evraklardan, enjeksiyonlardan ve Drive klasöründen birlikte gelir.', '"Aç" ile evrakı görürsünüz. "Evrakını bul" Excel satırındaki hastanın evraklarını arar.', 'Birkaç evrakı işaretleyip "Tek PDF yap" derseniz hepsi tek dosyada birleşir.']],
   inj: ['Enjeksiyon', ['Hastanın adını yazın, doktorun yazdığı tarihi ve kaç gün iğne olacağını girip "Günleri oluştur"a basın.', 'Hasta geldikçe o günün "yapıldı" kutusunu işaretleyin. İsterseniz o günün onamını "Onam PDF ekle" ile ekleyin.', '"Kaydet"e basın.', 'Bir tarihte kimlerin iğnesi olduğunu görmek için alttaki "Tarihe göre bak" bölümünü kullanın.']],
   reqs: ['Talepler', ['Bir yerden evrak istendiğinde "Yeni talep"e basın, kimin istediğini, hangi hastayı ve son tarihi yazın.', '"Evrak ara ve ekle" ile hastanın evraklarını bulup işaretleyin, "Talebe ekle"ye basın.', '"Tek PDF yap" ile gönderilecek dosyayı hazırlayın.', 'Gönderince durumu "Gönderildi" yapıp kaydedin.']],
   days: ['Günler ve Yerler', ['Her gün ayrı satırda görünür. Bir güne tıklayın.', 'Evrakın durduğu klasör, kutu ve rafı yazıp "Yeri kaydet"e basın.', '"Kutu etiketi yazdır" ile kutunun üstüne yapıştıracağınız etiketi basabilirsiniz.']],
-  settings: ['Ayarlar ve Yedek', ['Excel listenizi buradan yükleyin (dosyanız değişmez).', 'Drive klasörünüzü buradan seçin (sadece okunur).', 'Haftada bir "Yedek al"a basın.', 'Eve götürmek için en alttaki "Hastane ↔ ev taşıma" bölümünde şifre yazıp "Dışarı ver"e basın. Evde aynı şifreyle "İçeri al".']],
+  settings: ['Ayarlar ve Yedek', ['"Excel dosyası ekle" ile Excel dosyalarınızı ekleyin, birden fazla olabilir. Dosyalarınız değişmez. Excel\'de yaptığınız değişiklikler kendiliğinden gelir.', 'Drive klasörünüzü buradan seçin (sadece okunur).', 'Haftada bir "Yedek al"a basın.', 'Evde kaldığınız yerden devam etmek için en alttaki "Hastane ↔ ev" bölümünü bir kez kurun: Drive\'da yeni, boş bir klasör, bir şifre. Evde aynı klasör ve aynı şifre. Sonra kendiliğinden eşitlenir.']],
   help: ['Yardım', ['Bu sayfada programın tamamı adım adım anlatılıyor.', 'Tanıtım turunu tekrar izlemek için üstteki düğmeye basın.']]
 };
 function pageHelpButton(p) {
@@ -29,7 +29,7 @@ const TOUR = [
   ['inj', 'Enjeksiyon onamları: doktorun yazdığı tarih ve bütün iğne günleri tek kayıtta durur.'],
   ['reqs', 'Gelen evrak isteklerini buraya yazın, evrakları tek PDF yapıp gönderin.'],
   ['days', 'Hangi günün evrakı hangi kutuda, buradan yazar ve bakarsınız.'],
-  ['settings', 'Excel listesini yükleme, yedek alma ve eve taşıma buradadır.'],
+  ['settings', 'Excel dosyalarını ekleme, yedek alma ve hastane ↔ ev eşitlemesi buradadır.'],
   ['help', 'Takıldığınızda her sayfanın üstündeki "❓ Bu sayfada ne yapılır?" düğmesine ya da bu Yardım sayfasına bakın. İyi çalışmalar!']
 ];
 function startTour(i = 0) {

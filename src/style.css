@@ -85,3 +85,5 @@ ol.steps li{margin-bottom:10px;font-size:17px;line-height:1.45}
 .tourpop{position:fixed;z-index:90;background:#fff;border:2px solid var(--pri);border-radius:14px;padding:16px 18px;width:380px;box-shadow:0 8px 30px rgba(0,0,0,.25)}
 .tourpop p{font-size:17px;line-height:1.45;margin:6px 0 12px}
 nav button.tourhl{outline:3px solid #ffd33d;outline-offset:2px;background:rgba(255,211,61,.25)}
+.autobar{margin:8px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,.12);font-size:12px;line-height:1.5}
+.autobar .btn{margin-top:6px}
