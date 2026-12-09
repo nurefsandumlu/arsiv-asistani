@@ -69,3 +69,12 @@ tr:hover td{background:#f8fafc}
 .ac-list div{padding:7px 10px;cursor:pointer;font-size:14px}.ac-list div:hover{background:var(--pri2)}
 .tbl-wrap{max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:8px}
 @media print{nav,.noprint{display:none!important}main{padding:0}}
+
+.micwrap{display:inline-flex;align-items:stretch;gap:4px;width:100%}
+.micwrap input{flex:1;min-width:0}
+label.f .micwrap{width:auto}
+.mic{cursor:pointer;border:1px solid #b8c2cc;background:#fff;border-radius:8px;padding:0 9px;font-size:16px}
+.mic:hover{border-color:var(--pri)}
+.mic.on,#vgo.on{background:#cf222e;color:#fff;border-color:#cf222e;animation:pulse 1s infinite}
+@keyframes pulse{50%{opacity:.6}}
+.fz{cursor:pointer;background:rgba(255,255,255,.15);color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:6px;padding:2px 8px;font-size:14px}

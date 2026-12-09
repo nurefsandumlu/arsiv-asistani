@@ -2,7 +2,7 @@
    Kural: Kullanıcının kendi Excel dosyasına ve Drive klasörüne ASLA yazılmaz.
    Excel sadece okunur (yüklenen kopyası tarayıcıda tutulur), Drive klasörü sadece "okuma" izniyle açılır. */
 'use strict';
-const VERSION = '1.0';
+const VERSION = '1.1';
 const VERSION_DATE = '09.12.2026';
 
 /* ---------------- yardımcılar ---------------- */
@@ -316,6 +316,7 @@ async function processPdfFile(file, opts, onp) {
       status, warn, how, ocrText: text.slice(0, 400), source: file.name, sourcePages: g.pages.map(p => p + 1), batch, order: gi,
       loc: { klasor: '', kutu: '', raf: '' }, note: '', createdAt: new Date().toISOString()
     };
+    await matchVoiceRecord(doc);
     await DB.put('files', { id: doc.id, blob: new Blob([out], { type: 'application/pdf' }) });
     if (g.label?.img) await DB.put('imgs', { id: doc.id, img: g.label.img });
     await DB.put('docs', doc); created.push(doc);
@@ -355,7 +356,7 @@ async function mergeBlobs(blobs) {
 
 /* ---------------- arayüz çatısı ---------------- */
 const PAGES = [
-  ['home', '🏠 Ana Sayfa'], ['process', '📄 PDF İşle'], ['review', '✅ Kontrol Et'], ['search', '🔎 Ara'],
+  ['home', '🏠 Ana Sayfa'], ['process', '📄 PDF İşle'], ['review', '✅ Kontrol Et'], ['voice', '🎙️ Sesle Kayıt'], ['search', '🔎 Ara'],
   ['inj', '💉 Enjeksiyon'], ['reqs', '📨 Talepler'], ['days', '🗂️ Günler ve Yerler'], ['settings', '⚙️ Ayarlar ve Yedek'], ['help', '❓ Yardım']
 ];
 let current = 'home';
@@ -363,7 +364,7 @@ async function nav(p, arg) {
   current = p;
   $$('nav button[data-p]').forEach(b => b.classList.toggle('on', b.dataset.p === p));
   const m = $('main'); m.innerHTML = '<p class="muted">Yükleniyor…</p>'; m.scrollTop = 0;
-  try { await VIEWS[p](m, arg); } catch (e) { console.error(e); m.innerHTML = `<div class="badbox">Bir hata oluştu: ${esc(e.message)}</div>`; }
+  try { await VIEWS[p](m, arg); addMics(m); } catch (e) { console.error(e); m.innerHTML = `<div class="badbox">Bir hata oluştu: ${esc(e.message)}</div>`; }
   refreshBadges();
 }
 async function refreshBadges() {
@@ -387,8 +388,13 @@ VIEWS.home = async (m) => {
   const late = reqs.filter(r => r.due && r.due < today).length;
   const lastBk = await DB.kget('lastBackup');
   const xm = await DB.kget('excelMeta');
+  const uname = await DB.kget('userName');
+  const dueSoon = reqs.filter(r => r.due && r.due >= today && r.due <= addDays(today, 1));
+  const todayK = docs.filter(d => (d.createdAt || '').slice(0, 10) === today && d.status === 'kontrol').length;
+  const summary = [todayN ? `bugün <b>${todayN}</b> evrak işlediniz` : 'bugün henüz evrak işlenmedi', k ? `<b>${k}</b> evrak kontrol bekliyor` : 'kontrol bekleyen evrak yok', dueSoon.length ? `<b>${dueSoon.length}</b> talebin son günü bugün ya da yarın` : '', late ? `<b style="color:#cf222e">${late}</b> talep gecikti` : ''].filter(Boolean);
   m.innerHTML = `
-  <h2>Hoş geldiniz</h2><p class="sub">Bugün ${fmtDate(today)}. Ne yapmak istersiniz?</p>
+  <h2>${uname ? `Hoş geldin ${esc(uname)}` : 'Hoş geldiniz'}</h2><p class="sub">Bugün ${fmtDate(today)}. ${summary.join(', ').replace(/^./, c => c.toUpperCase())}.</p>
+  ${!uname ? `<div class="note noprint"><div class="row"><span>Size isminizle hitap edelim: </span><input id="unm" placeholder="Adınız ve soyadınız" data-nomic style="width:260px"><button class="btn p s" id="unmok">Kaydet</button></div></div>` : ''}
   <div class="grid">
     <button class="big" data-go="process"><span class="ico">📄</span><b>Taranan PDF'i işle</b><span>Hasta hasta ayırır, isim ve tarih verir</span></button>
     <button class="big" data-go="search"><span class="ico">🔎</span><b>Hasta ara</b><span>İsim, protokol ya da tarih yazın</span></button>
@@ -396,6 +402,7 @@ VIEWS.home = async (m) => {
     <button class="big" data-go="inj"><span class="ico">💉</span><b>Enjeksiyon onamı</b><span>Bir kayda tüm iğne günlerini bağlayın</span></button>
     <button class="big" data-go="reqs"><span class="ico">📨</span><b>Evrak talepleri</b><span>${reqs.length} açık talep${late ? `, <b style="color:#cf222e">${late} gecikmiş</b>` : ''}</span></button>
     <button class="big" data-go="days"><span class="ico">🗂️</span><b>Günler ve yerler</b><span>Hangi gün, hangi kutuda</span></button>
+    <button class="big" data-go="voice"><span class="ico">🎙️</span><b>Sesle hızlı kayıt</b><span>Evrakı okuyun, kayıt düşsün</span></button>
   </div>
   <div class="card" style="margin-top:18px"><div class="row" style="gap:40px">
     <div><div class="stat">${docs.length}</div><div class="muted">sistemdeki hasta evrakı</div></div>
@@ -405,6 +412,7 @@ VIEWS.home = async (m) => {
   ${!xm ? `<div class="warnbox">Excel listeniz henüz yüklenmedi. <b>Ayarlar ve Yedek</b> sayfasından yükleyebilirsiniz. Excel dosyanız değiştirilmez, sadece okunur.</div>` : ''}
   ${!lastBk || lastBk < addDays(today, -7) ? `<div class="warnbox">Son 7 gündür yedek alınmadı. <a href="#" data-go="settings">Yedek almak için tıklayın</a>.</div>` : ''}`;
   $$('[data-go]', m).forEach(b => b.onclick = e => { e.preventDefault(); nav(b.dataset.go); });
+  if ($('#unmok')) $('#unmok').onclick = async () => { const v = $('#unm').value.trim(); if (!v) return; await DB.kset('userName', v); nav('home'); };
 };
 
 /* ---------- PDF işle ---------- */
@@ -489,7 +497,7 @@ function docTable(docs, extra = '') {
 }
 function locStr(l) { if (!l) return ''; return [l.klasor && 'Klasör ' + l.klasor, l.kutu && 'Kutu ' + l.kutu, l.raf && 'Raf ' + l.raf].filter(Boolean).join(', '); }
 function bindDocTable(root) {
-  $$('[data-open]', root).forEach(b => b.onclick = async () => { const f = await DB.get('files', b.dataset.open); if (f) openBlob(f.blob); });
+  $$('[data-open]', root).forEach(b => b.onclick = async () => { const f = await DB.get('files', b.dataset.open); if (f) openBlob(f.blob); else toast('Bu kaydın PDF\'i yok (sesli kayıt). Düzelt\'ten PDF ekleyebilirsiniz.'); });
   $$('[data-edit]', root).forEach(b => b.onclick = () => nav('review', { id: b.dataset.edit }));
 }
 
@@ -525,6 +533,7 @@ VIEWS.review = async (m, arg) => {
         </div>
         <label class="f" style="margin-top:10px">Not<input id="rnote" value="${esc(d.note)}"></label>
         <div class="row" style="margin-top:14px">
+          <button class="btn p" id="rvoice" title="Kısayol: F2">🎤 Sesle doldur (F2)</button>
           <button class="btn g" id="rok">✔ Kaydet${arg?.id ? '' : ' ve sonraki'} (Enter)</button>
           ${!arg?.id ? '<button class="btn" id="rskip">Atla</button>' : ''}
           <button class="btn" id="ropen">PDF'i aç</button>
@@ -536,7 +545,9 @@ VIEWS.review = async (m, arg) => {
     </div>
     <div class="card"><h3>Sayfalar <span class="muted" style="font-size:14px;font-weight:400">Bir sayfa aslında yeni bir hastaya aitse altındaki "Buradan ayır" düğmesine basın.</span></h3><div class="thumbs" id="th">Yükleniyor…</div></div>`;
     const f = await DB.get('files', d.id);
-    drawThumbs(f.blob, $('#th'), d);
+    if (f) drawThumbs(f.blob, $('#th'), d);
+    else { $('#th').innerHTML = `<p class="muted">Bu kaydın PDF'i yok.</p><label class="btn">PDF ekle<input type="file" id="addpdf" accept="application/pdf" style="display:none"></label>`;
+      $('#addpdf').onchange = async e => { const fl = e.target.files[0]; if (!fl) return; await DB.put('files', { id: d.id, blob: fl }); d.hasFile = true; try { initPdfJs(); const pp = await pdfjsLib.getDocument({ data: new Uint8Array(await fl.arrayBuffer()) }).promise; d.pageCount = pp.numPages; d.hasOnam = d.pageCount >= 4; await pp.destroy(); } catch (er) { } await DB.put('docs', d); toast('PDF eklendi.'); nav('review', arg); }; }
     const rn = $('#rn'), rac = $('#rac');
     rn.focus(); rn.select();
     rn.oninput = () => {
@@ -551,6 +562,7 @@ VIEWS.review = async (m, arg) => {
       const dt = parseUserDate($('#rd').value);
       if (!rn.value.trim()) { toast('Lütfen ad soyad yazın.'); rn.focus(); return false; }
       if (!dt) { toast('Tarihi 01.12.2026 şeklinde yazın.'); $('#rd').focus(); return false; }
+      if (f) d.hasFile = true;
       Object.assign(d, { name: trUpper(rn.value.trim()), date: dt, protocol: digits($('#rp').value), type: $('#rt').value, note: $('#rnote').value, status: 'ok', warn: [], how: d.how || 'elle girildi', loc: { klasor: $('#lk').value.trim(), kutu: $('#lu').value.trim(), raf: $('#lr').value.trim() } });
       await DB.put('docs', d); await DB.del('imgs', d.id).catch(() => { });
       exportDocs([d], true);
@@ -560,7 +572,19 @@ VIEWS.review = async (m, arg) => {
     $('#rok').onclick = async () => { if (await save()) next(); };
     m.onkeydown = async e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && rac.style.display === 'none') { e.preventDefault(); if (await save()) next(); } };
     if ($('#rskip')) $('#rskip').onclick = () => { idx = (idx + 1) % list.length; show(); };
-    $('#ropen').onclick = () => openBlob(f.blob);
+    $('#ropen').onclick = () => f ? openBlob(f.blob) : toast('PDF yok.');
+    const voiceFill = async () => {
+      try {
+        const txt = await listenOnce(on => { $('#rvoice').textContent = on ? '⏹ Dinliyor…' : '🎤 Sesle doldur (F2)'; }); if (!txt) return;
+        if (/^(KAYDET|TAMAM|EVET|ONAYLA)$/.test(norm(txt))) { if (await save()) next(); return; }
+        const p = parseSpoken(txt);
+        if (p.name) rn.value = p.name; if (p.date) $('#rd').value = fmtDate(p.date); if (p.protocol) $('#rp').value = p.protocol;
+        if (p.kutu) $('#lu').value = p.kutu; if (p.raf) $('#lr').value = p.raf; if (p.klasor) $('#lk').value = p.klasor; if (p.note) $('#rnote').value = p.note;
+        toast('Duyulan: "' + txt + '". Doğruysa "kaydet" deyin ya da Enter\'a basın.', 6000);
+      } catch (e) { }
+    };
+    $('#rvoice').onclick = () => VOICE.active ? stopListening() : voiceFill();
+    m.onkeyup = e => { if (e.key === 'F2') { e.preventDefault(); $('#rvoice').click(); } };
     $('#rdel').onclick = async () => { if (!confirm('Bu evrak programdan silinsin mi? (Orijinal tarama dosyanız etkilenmez.)')) return; await DB.del('docs', d.id); await DB.del('files', d.id); await DB.del('imgs', d.id).catch(() => { }); arg?.id ? nav('search') : next(); };
     $('#rmerge').onclick = async () => {
       const all = (await DB.all('docs')).filter(x => x.batch === d.batch && x.order < d.order).sort((a, b) => b.order - a.order);
@@ -874,6 +898,9 @@ VIEWS.settings = async (m) => {
     <p class="muted">Kayıtlarınız bu bilgisayarda, tarayıcının içinde durur. Tarayıcı verisi silinirse kaybolmaması için haftada bir yedek alın ve yedeği USB belleğe ya da güvenli bir yere koyun. Son yedek: <b>${lastBk ? fmtDate(lastBk) : 'hiç alınmadı'}</b>${oh ? '. Program klasörü seçili olduğu için kayıtların kopyası her gün o klasörün "yedekler" bölümüne de otomatik yazılır.' : ''}</p>
     <div class="row"><button class="btn p" id="bk">Yedek al (PDF'ler dahil)</button><button class="btn" id="bk2">Yedek al (sadece kayıtlar, küçük)</button><label class="btn">Yedekten geri yükle<input type="file" id="rs" accept=".zip,.json" style="display:none"></label></div>
     ${est ? `<p class="muted" style="font-size:13px">Kullanılan alan: ${(est.usage / 1048576).toFixed(0)} MB / ${(est.quota / 1073741824).toFixed(0)} GB</p>` : ''}</div>
+  <div class="card"><h3>5. Kişisel ayarlar</h3>
+    <div class="row"><label class="f">Ana sayfada görünecek isim<input id="sname" value="${esc(await DB.kget('userName', ''))}" style="width:280px"></label><button class="btn" id="snameok" style="margin-top:18px">Kaydet</button></div>
+    <p class="muted" style="margin-top:12px">Sesle giriş: <b>${{ available: 'hazır (bilgisayarın içinde çalışıyor)', downloadable: 'Türkçe ses paketi ilk kullanımda indirilecek', downloading: 'Türkçe ses paketi iniyor', unavailable: 'bu bilgisayarda cihaz içi Türkçe tanıma yok', yok: 'bu tarayıcıda yok, Chrome\'u güncelleyin', bulut: 'Google üzerinden çalışıyor' }[await voiceStatus()] || '?'}</b>. Söyledikleriniz bilgisayardan dışarı gönderilmez.</p></div>
   <div class="card"><h3>Program hakkında</h3><p class="muted">Arşiv Asistanı sürüm ${VERSION} (${VERSION_DATE}). Hasta bilgileri internete gönderilmez; tüm okuma işlemleri bu bilgisayarda yapılır. Yeni sürüm geldiğinde dosyayı yenisiyle değiştirmeniz yeterli, kayıtlarınız silinmez.</p></div>`;
   $('#xf').onchange = e => e.target.files[0] && excelImport(e.target.files[0], $('#xmap'));
   if ($('#dsel')) $('#dsel').onclick = async () => {
@@ -892,6 +919,7 @@ VIEWS.settings = async (m) => {
     } catch (e) { if (e.name !== 'AbortError') toast(e.message); }
   };
   if ($('#oall')) $('#oall').onclick = async () => { toast('Kaydediliyor…'); const n = await exportDocs(await DB.all('docs'), false); toast(`${n} dosya kaydedildi.`); };
+  $('#snameok').onclick = async () => { await DB.kset('userName', $('#sname').value.trim()); toast('Kaydedildi.'); };
   $('#bk').onclick = () => backup(true);
   $('#bk2').onclick = () => backup(false);
   $('#rs').onchange = e => e.target.files[0] && restore(e.target.files[0]);
@@ -1014,6 +1042,7 @@ VIEWS.help = async (m) => {
     <li>Bitince <b>Kontrol Et</b> sayfasına bakın. Programın emin olamadıklarını orada görürsünüz: etiket resmine bakıp ismi düzeltin ve <b>Enter</b>'a basın.</li>
     <li>Bir evrak yanlışlıkla bir öncekine eklenmişse (barkodu okunamadıysa) sayfasının altındaki <b>Buradan ayır</b> düğmesine basın.</li></ol></div>
   <div class="card"><h3>Hasta aramak</h3><p><b>Ara</b> sayfasına ismin bir kısmını, protokol numarasını ya da tarihi yazın ("ayse cakirtas", "4100231", "01.12.2026"). Sonuçlar Excel listesinden, programdaki evraklardan, enjeksiyon kayıtlarından ve Drive klasöründen birlikte gelir. Evrakların yanındaki kutuları işaretleyip <b>Tek PDF yap</b> derseniz hastanın tüm evrakı tek dosyada birleşir.</p></div>
+  <div class="card"><h3>Sesle giriş 🎤</h3><p>Yazı kutularının yanındaki 🎤 düğmesine basıp konuşun, söyledikleriniz kutuya yazılır. <b>Kontrol Et</b> sayfasında <b>F2</b>'ye basıp "Ayşe Gül Çakırtaş, 1 Aralık 2026, protokol 4100231" deyin, isim, tarih ve protokol birlikte dolar. Doğruysa "kaydet" deyin. Barkodsuz evraklar için <b>Sesle Kayıt</b> sayfasını kullanın: evrakı okuyun, kayıt düşsün. Sonradan taranırsa PDF o kayda bağlanır. Ses bilgisayardan dışarı gönderilmez.</p></div>
   <div class="card"><h3>Enjeksiyon onamı</h3><p>Hastayı yazın, doktorun yazdığı tarihi ve gün sayısını girip <b>Günleri oluştur</b>'a basın. Hasta geldikçe o günü "yapıldı" olarak işaretleyin, isterseniz o günün onamını PDF olarak ekleyin. Hasta hangi tarihten aranırsa aransın bütün günler birlikte görünür.</p></div>
   <div class="card"><h3>Evrak talepleri</h3><p>Bir yerden evrak istendiğinde <b>Talepler</b> sayfasına yazın. Evrakları arayıp talebe ekleyin, <b>Tek PDF yap</b> ile gönderime hazırlayın, gönderince durumu "Gönderildi" yapın. Böylece kime ne verildiği kayıtlı kalır.</p></div>
   <div class="card"><h3>Önemli</h3><ul>
@@ -1025,15 +1054,17 @@ VIEWS.help = async (m) => {
 
 /* ---------------- başlat ---------------- */
 async function start() {
-  $('nav').innerHTML = `<h1>📁 Arşiv Asistanı<small>Sürüm ${VERSION}</small></h1>` + PAGES.map(([p, t]) => `<button data-p="${p}"><span>${t}</span><span class="badge" style="display:none"></span></button>`).join('') + `<div class="foot">Hasta bilgileri bu bilgisayardan dışarı gönderilmez.</div>`;
+  $('nav').innerHTML = `<h1>📁 Arşiv Asistanı<small>Sürüm ${VERSION}</small></h1>` + PAGES.map(([p, t]) => `<button data-p="${p}"><span>${t}</span><span class="badge" style="display:none"></span></button>`).join('') + `<div class="foot"><div style="margin-bottom:8px">Yazı boyutu: <button class="fz" data-fz="-1">A−</button> <button class="fz" data-fz="1">A+</button></div>Hasta bilgileri bu bilgisayardan dışarı gönderilmez.</div>`;
+  $$('.fz').forEach(b => b.onclick = async () => { const s = Math.min(1.6, Math.max(0.8, ((await DB.kget('fontScale')) || 1) + 0.1 * b.dataset.fz)); await DB.kset('fontScale', +s.toFixed(2)); applyFontScale(); });
   $$('nav button[data-p]').forEach(b => b.onclick = () => nav(b.dataset.p));
   $('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
   try { await DB.open(); } catch (e) { $('main').innerHTML = `<div class="badbox">Program verisi açılamadı: ${esc(e.message)}. Lütfen Google Chrome ya da Microsoft Edge ile açın.</div>`; return; }
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => { });
+  applyFontScale();
   nav('home');
   autoBackup();
   /* yazı okuma motorunu arka planda hazırla */
   setTimeout(() => getOcr().catch(e => console.warn('OCR hazırlanamadı', e)), 1500);
 }
 window.addEventListener('DOMContentLoaded', start);
-window.__arsiv = { DB, norm, findDates, guessName, dateFromFilename, processPdfFile, getOcr, readBarcode, loadExcel, XL };
+window.__arsiv = { DB, norm, findDates, guessName, dateFromFilename, processPdfFile, getOcr, readBarcode, loadExcel, XL, get parseSpoken() { return parseSpoken; }, get spokenDate() { return spokenDate; } };
