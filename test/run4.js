@@ -1,0 +1,28 @@
+const { chromium } = require('/opt/node22/lib/node_modules/playwright');
+const path = require('path'); const D = p => path.join(__dirname, 'data', p);
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
+  const page = await (await browser.newContext({ viewport: { width: 1400, height: 950 } })).newPage();
+  const errs = []; page.on('pageerror', e => errs.push(e.message)); page.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
+  await page.goto('file://' + path.join(__dirname, '..', 'dist', 'ArsivAsistani.html'));
+  await page.waitForSelector('text=Hoş geldiniz');
+  await page.click('nav button[data-p="settings"]');
+  let t = Date.now();
+  await page.setInputFiles('#xf', D('buyuk.xlsx'));
+  await page.waitForSelector('#xgo', { timeout: 300000 });
+  console.log('parse', (Date.now() - t) / 1000); t = Date.now();
+  await page.click('#xgo');
+  await page.waitForSelector('text=Yüklü:', { timeout: 300000 });
+  console.log('import', (Date.now() - t) / 1000);
+  await page.reload(); await page.waitForSelector('text=Hoş geldiniz');
+  await page.click('nav button[data-p="search"]'); t = Date.now();
+  await page.waitForFunction(() => /Excel satırı/.test(document.querySelector('#sinfo')?.textContent || ''), null, { timeout: 120000 });
+  console.log('load', (Date.now() - t) / 1000); t = Date.now();
+  await page.fill('#q', 'testad aramasoyad');
+  await page.waitForFunction(() => /TESTAD/.test(document.querySelector('#sr')?.textContent || ''), null, { timeout: 60000 });
+  console.log('search', (Date.now() - t) / 1000);
+  await page.fill('#q', 'derya erdogan 09.06.2025'); await page.waitForTimeout(2500);
+  await page.screenshot({ path: D('r_bigsearch.png') });
+  console.log('ERR', errs.join('\n'));
+  await browser.close();
+})().catch(e => { console.error('FAIL', e); process.exit(1); });

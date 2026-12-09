@@ -1,0 +1,21 @@
+const { chromium } = require('/opt/node22/lib/node_modules/playwright');
+const path = require('path');
+const D = p => path.join(__dirname, 'data', p);
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
+  const page = await (await browser.newContext({ viewport: { width: 1400, height: 950 } })).newPage();
+  const errs = []; const net = []; page.on('request', r => { if (!/^(file|blob|data):/.test(r.url())) net.push(r.url()); }); page.on('pageerror', e => errs.push(e.message)); page.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
+  await page.goto('file://' + path.join(__dirname, '..', 'dist', 'ArsivAsistani.html'));
+  await page.waitForSelector('text=Hoş geldiniz');
+  await page.click('nav button[data-p="process"]');
+  const t0 = Date.now();
+  await page.setInputFiles('#pfile', D(process.argv[2]));
+  await page.waitForSelector('text=Oluşan dosyalar', { timeout: 300000 });
+  console.log('secs', (Date.now() - t0) / 1000);
+  const docs = await page.evaluate(async () => (await window.__arsiv.DB.all('docs')).map(d => [d.name, d.date, d.protocol, d.pageCount, d.status, (d.warn || []).join('/'), d.ocrText.replace(/\n/g, ' | ')].join(' ; ')));
+  console.log(docs.join('\n'));
+  await page.click('nav button[data-p="review"]'); await page.waitForTimeout(2500);
+  await page.screenshot({ path: D('r_review.png'), fullPage: true });
+  console.log('ERR', errs.join('\n')); console.log('NETWORK', net.length, net.slice(0,5));
+  await browser.close();
+})().catch(e => { console.error('FAIL', e); process.exit(1); });
