@@ -1,0 +1,33 @@
+const { chromium } = require('/opt/node22/lib/node_modules/playwright');
+const path = require('path'); const D = p => path.join(__dirname, 'data', p);
+const URL_ = 'file://' + path.join(__dirname, '..', 'dist', 'ArsivAsistani.html');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
+  const errs = [];
+  const mk = async () => { const p = await (await browser.newContext({ viewport: { width: 1400, height: 950 }, acceptDownloads: true })).newPage(); p.on('pageerror', e => errs.push(e.message)); p.on('console', m => { if (m.type() === 'error') errs.push(m.text()); }); await p.goto(URL_); await p.waitForSelector('text=Hoş geldiniz'); return p; };
+  const a = await mk();
+  await a.click('nav button[data-p="process"]');
+  await a.setInputFiles('#pfile', D('2026.12.01.pdf'));
+  await a.waitForSelector('text=Oluşan dosyalar', { timeout: 300000 });
+  await a.click('nav button[data-p="settings"]'); await a.waitForSelector('#texp');
+  await a.fill('#tpw', 'gizli-sifre-123'); await a.fill('#tpw2', 'gizli-sifre-123');
+  const [dl] = await Promise.all([a.waitForEvent('download', { timeout: 120000 }), a.click('#texp')]);
+  await dl.saveAs(D('tasima.arsiv')); console.log('export', dl.suggestedFilename());
+  const b = await mk(); // "ev bilgisayarı": boş
+  await b.click('nav button[data-p="settings"]'); await b.waitForSelector('#timp', { state: 'attached' });
+  await b.fill('#tpw', 'yanlis-sifre'); await b.setInputFiles('#timp', D('tasima.arsiv')); await b.waitForTimeout(3000);
+  console.log('wrong pw toast:', await b.textContent('#toast'));
+  await b.fill('#tpw', 'gizli-sifre-123'); await b.setInputFiles('#timp', D('tasima.arsiv'));
+  await b.waitForFunction(() => /Bitti/.test(document.querySelector('#tst').textContent), null, { timeout: 60000 });
+  console.log('import:', await b.textContent('#tst'));
+  const n = await b.evaluate(async () => [(await window.__arsiv.DB.all('docs')).length, (await window.__arsiv.DB.all('files')).length]);
+  console.log('docs/files in home', n);
+  await b.click('nav button[data-p="settings"]'); await b.waitForSelector('#timp', { state: 'attached' });
+  await b.fill('#tpw', 'gizli-sifre-123'); await b.setInputFiles('#timp', D('tasima.arsiv'));
+  await b.waitForFunction(() => /Bitti/.test(document.querySelector('#tst').textContent), null, { timeout: 60000 });
+  console.log('re-import:', await b.textContent('#tst'));
+  const head = require('fs').readFileSync(D('tasima.arsiv')).slice(0, 200).toString('latin1');
+  console.log('plaintext name visible in file?', /ÇAKIRTAŞ|CAKIRTA|kayitlar/.test(head));
+  console.log('ERR', errs.join('\n'));
+  await browser.close();
+})().catch(e => { console.error('FAIL', e); process.exit(1); });

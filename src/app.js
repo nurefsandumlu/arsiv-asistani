@@ -2,7 +2,7 @@
    Kural: Kullanıcının kendi Excel dosyasına ve Drive klasörüne ASLA yazılmaz.
    Excel sadece okunur (yüklenen kopyası tarayıcıda tutulur), Drive klasörü sadece "okuma" izniyle açılır. */
 'use strict';
-const VERSION = '1.1';
+const VERSION = '1.2';
 const VERSION_DATE = '09.12.2026';
 
 /* ---------------- yardımcılar ---------------- */
@@ -75,7 +75,7 @@ const DB = {
   p(req) { return new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); }); },
   get(s, k) { return this.p(this.tx(s).get(k)); },
   all(s) { return this.p(this.tx(s).getAll()); },
-  put(s, v) { return this.p(this.tx(s, 'readwrite').put(v)); },
+  put(s, v) { if (s === 'docs' || s === 'inj' || s === 'reqs') v.updatedAt = new Date().toISOString(); return this.p(this.tx(s, 'readwrite').put(v)); },
   del(s, k) { return this.p(this.tx(s, 'readwrite').delete(k)); },
   clear(s) { return this.p(this.tx(s, 'readwrite').clear()); },
   count(s) { return this.p(this.tx(s).count()); },
@@ -403,6 +403,7 @@ VIEWS.home = async (m) => {
     <button class="big" data-go="reqs"><span class="ico">📨</span><b>Evrak talepleri</b><span>${reqs.length} açık talep${late ? `, <b style="color:#cf222e">${late} gecikmiş</b>` : ''}</span></button>
     <button class="big" data-go="days"><span class="ico">🗂️</span><b>Günler ve yerler</b><span>Hangi gün, hangi kutuda</span></button>
     <button class="big" data-go="voice"><span class="ico">🎙️</span><b>Sesle hızlı kayıt</b><span>Evrakı okuyun, kayıt düşsün</span></button>
+    <button class="big" data-go="settings" data-tr="1"><span class="ico">🏠</span><b>Hastane ↔ ev</b><span>Kaldığınız yerden devam etmek için kayıtları taşıyın</span></button>
   </div>
   <div class="card" style="margin-top:18px"><div class="row" style="gap:40px">
     <div><div class="stat">${docs.length}</div><div class="muted">sistemdeki hasta evrakı</div></div>
@@ -411,7 +412,7 @@ VIEWS.home = async (m) => {
   </div></div>
   ${!xm ? `<div class="warnbox">Excel listeniz henüz yüklenmedi. <b>Ayarlar ve Yedek</b> sayfasından yükleyebilirsiniz. Excel dosyanız değiştirilmez, sadece okunur.</div>` : ''}
   ${!lastBk || lastBk < addDays(today, -7) ? `<div class="warnbox">Son 7 gündür yedek alınmadı. <a href="#" data-go="settings">Yedek almak için tıklayın</a>.</div>` : ''}`;
-  $$('[data-go]', m).forEach(b => b.onclick = e => { e.preventDefault(); nav(b.dataset.go); });
+  $$('[data-go]', m).forEach(b => b.onclick = async e => { e.preventDefault(); await nav(b.dataset.go); if (b.dataset.tr) $('#trbox')?.scrollIntoView({ behavior: 'smooth' }); });
   if ($('#unmok')) $('#unmok').onclick = async () => { const v = $('#unm').value.trim(); if (!v) return; await DB.kset('userName', v); nav('home'); };
 };
 
@@ -901,6 +902,7 @@ VIEWS.settings = async (m) => {
   <div class="card"><h3>5. Kişisel ayarlar</h3>
     <div class="row"><label class="f">Ana sayfada görünecek isim<input id="sname" value="${esc(await DB.kget('userName', ''))}" style="width:280px"></label><button class="btn" id="snameok" style="margin-top:18px">Kaydet</button></div>
     <p class="muted" style="margin-top:12px">Sesle giriş: <b>${{ available: 'hazır (bilgisayarın içinde çalışıyor)', downloadable: 'Türkçe ses paketi ilk kullanımda indirilecek', downloading: 'Türkçe ses paketi iniyor', unavailable: 'bu bilgisayarda cihaz içi Türkçe tanıma yok', yok: 'bu tarayıcıda yok, Chrome\'u güncelleyin', bulut: 'Google üzerinden çalışıyor' }[await voiceStatus()] || '?'}</b>. Söyledikleriniz bilgisayardan dışarı gönderilmez.</p></div>
+  <div class="card" id="trbox"></div>
   <div class="card"><h3>Program hakkında</h3><p class="muted">Arşiv Asistanı sürüm ${VERSION} (${VERSION_DATE}). Hasta bilgileri internete gönderilmez; tüm okuma işlemleri bu bilgisayarda yapılır. Yeni sürüm geldiğinde dosyayı yenisiyle değiştirmeniz yeterli, kayıtlarınız silinmez.</p></div>`;
   $('#xf').onchange = e => e.target.files[0] && excelImport(e.target.files[0], $('#xmap'));
   if ($('#dsel')) $('#dsel').onclick = async () => {
@@ -919,6 +921,7 @@ VIEWS.settings = async (m) => {
     } catch (e) { if (e.name !== 'AbortError') toast(e.message); }
   };
   if ($('#oall')) $('#oall').onclick = async () => { toast('Kaydediliyor…'); const n = await exportDocs(await DB.all('docs'), false); toast(`${n} dosya kaydedildi.`); };
+  transferUI($('#trbox'));
   $('#snameok').onclick = async () => { await DB.kset('userName', $('#sname').value.trim()); toast('Kaydedildi.'); };
   $('#bk').onclick = () => backup(true);
   $('#bk2').onclick = () => backup(false);
@@ -1045,6 +1048,11 @@ VIEWS.help = async (m) => {
   <div class="card"><h3>Sesle giriş 🎤</h3><p>Yazı kutularının yanındaki 🎤 düğmesine basıp konuşun, söyledikleriniz kutuya yazılır. <b>Kontrol Et</b> sayfasında <b>F2</b>'ye basıp "Ayşe Gül Çakırtaş, 1 Aralık 2026, protokol 4100231" deyin, isim, tarih ve protokol birlikte dolar. Doğruysa "kaydet" deyin. Barkodsuz evraklar için <b>Sesle Kayıt</b> sayfasını kullanın: evrakı okuyun, kayıt düşsün. Sonradan taranırsa PDF o kayda bağlanır. Ses bilgisayardan dışarı gönderilmez.</p></div>
   <div class="card"><h3>Enjeksiyon onamı</h3><p>Hastayı yazın, doktorun yazdığı tarihi ve gün sayısını girip <b>Günleri oluştur</b>'a basın. Hasta geldikçe o günü "yapıldı" olarak işaretleyin, isterseniz o günün onamını PDF olarak ekleyin. Hasta hangi tarihten aranırsa aransın bütün günler birlikte görünür.</p></div>
   <div class="card"><h3>Evrak talepleri</h3><p>Bir yerden evrak istendiğinde <b>Talepler</b> sayfasına yazın. Evrakları arayıp talebe ekleyin, <b>Tek PDF yap</b> ile gönderime hazırlayın, gönderince durumu "Gönderildi" yapın. Böylece kime ne verildiği kayıtlı kalır.</p></div>
+  <div class="card"><h3>Evde kaldığınız yerden devam etmek</h3><ol>
+    <li>Hastanede iş bitince <b>Ayarlar ve Yedek → Hastane ↔ ev taşıma</b> bölümünde bir şifre yazıp <b>Dışarı ver</b>'e basın. İnen dosyayı USB belleğe kopyalayın.</li>
+    <li>Evde aynı adresi açın, aynı yerde şifreyi yazıp <b>İçeri al</b> ile dosyayı seçin. Kayıtlar birleşir.</li>
+    <li>Ertesi sabah evde yaptıklarınızı aynı yolla hastaneye geri taşıyın.</li>
+    <li>Evdeki bilgisayarda Excel listesini bir kez yüklemeniz gerekir.</li></ol></div>
   <div class="card"><h3>Önemli</h3><ul>
     <li>Kayıtlar bu bilgisayarda, tarayıcının içinde durur. Tarayıcı geçmişini temizlerken <b>"site verileri / çerezler"</b> seçeneğini işaretlemeyin.</li>
     <li>Haftada bir <b>Ayarlar ve Yedek</b> sayfasından yedek alın.</li>
