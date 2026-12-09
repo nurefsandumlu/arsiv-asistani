@@ -1,3 +1,5 @@
 node_modules/
 test/data/
 dist/
+test/patch*.py
+test/dbg_*.js
